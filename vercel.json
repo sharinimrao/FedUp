@@ -11,6 +11,7 @@
     { "source": "/api/room/:code/choose", "destination": "/api/room/[code]" },
     { "source": "/api/room/:code/more", "destination": "/api/room/[code]" },
     { "source": "/api/room/:code/finish", "destination": "/api/room/[code]" },
+    { "source": "/api/room/:code/finish-without", "destination": "/api/room/[code]" },
     { "source": "/api/room/:code/state", "destination": "/api/room/[code]" },
     { "source": "/api/room/:code", "destination": "/api/room/[code]" },
 

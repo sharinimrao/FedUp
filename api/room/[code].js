@@ -1,5 +1,5 @@
 import {
-  getRoom, getRoomAvatars, addRoomPerson, saveRoomAnswer, removeRoomPerson,
+  getRoom, getRoomAvatars, addRoomPerson, updateRoomPerson, removeRoomPerson,
   saveRoomVote, undoRoomVote, finishRoomPerson, updateRoom, lockRoom, unlockRoom,
 } from '../_db.js';
 import { publish } from '../_pusher.js';
@@ -79,7 +79,7 @@ async function handleRoom(req, res) {
     if (!validId(body.voterId)) return res.status(400).json({ error: 'Missing voterId' });
     if (!started) {
       await addPerson(body.voterId, body.name);
-      await saveRoomAnswer(code, body.voterId, {
+      await updateRoomPerson(code, body.voterId, {
         ready: true,
         cravings: (Array.isArray(body.cravings) ? body.cravings : []).slice(0, 8).map(c => cleanText(c, 30)).filter(Boolean),
         text: cleanText(body.text, 60),
@@ -167,6 +167,21 @@ async function handleRoom(req, res) {
     });
   }
 
+  // POST /api/room/{code}/finish-without — stop waiting for whoever is still swiping.
+  // They stay in the room and their votes count; the round just ends without them.
+  if (req.method === 'POST' && action === 'finish-without') {
+    return withRoomLock(async (fresh) => {
+      const { people, finished } = fresh;
+      if (!people[body.voterId] || !finished[body.voterId]) return res.status(403).json({ error: 'Finish swiping first' });
+      if (body.round !== fresh.round) return res.status(200).json({ ok: true, stale: true });
+      const missing = Object.keys(people).filter(id => !finished[id] && !people[id].skipped);
+      for (const id of missing) await updateRoomPerson(code, id, { skipped: fresh.round });
+      const end = roundResult(await getRoom(code));
+      if (end.everyoneDone) await publish(channel, 'session-ended', { matches: end.finalMatches, closest: end.closest });
+      return res.status(200).json({ ok: true });
+    });
+  }
+
   // GET /api/room/{code} — the candidate stack
   if (req.method === 'GET' && !action) {
     return res.status(200).json({
@@ -209,6 +224,9 @@ async function handleRoom(req, res) {
       return res.status(400).json({ error: 'Unknown spot' });
     }
     if (await addPerson(voterId, body.name)) await publish(channel, 'participants', {});
+    // Skipped in an earlier round but back now, so the room waits for them again
+    const { skipped } = room.people[voterId] || {};
+    if (skipped && skipped < room.round) await updateRoomPerson(code, voterId, { skipped: null });
 
     const before = computeMatches(tallyVotes(room));
     const after = action === 'vote'
@@ -236,12 +254,7 @@ async function handleRoom(req, res) {
   if (req.method === 'POST' && action === 'finish') {
     if (!started || !validId(body.voterId)) return res.status(400).json({ error: 'Invalid request' });
     await addPerson(body.voterId, body.name);
-    const after = await finishRoomPerson(code, body.voterId);
-    const { people, finished } = after;
-    const votes = tallyVotes(after);
-    const everyoneDone = allFinished(people, finished);
-    const finalMatches = computeMatches(votes);
-    const closest = everyoneDone && !finalMatches.length ? closestSpot(room, votes, Object.keys(people).length) : null;
+    const { everyoneDone, finalMatches, closest } = roundResult(await finishRoomPerson(code, body.voterId));
 
     await publish(channel, 'voter-finished', {});
     // If everyone is done swiping, fire the session-ended event
@@ -264,7 +277,7 @@ function roomState(room, voterId) {
     people: Object.entries(people)
       .sort(([, a], [, b]) => a.joinedAt - b.joinedAt)
       .map(([id, p]) => ({
-        pid: p.pid, name: p.name, ready: !!p.ready, finished: !!finished[id],
+        pid: p.pid, name: p.name, ready: !!p.ready, finished: !!finished[id], skipped: !!p.skipped,
         isHost: id === room.hostVoterId, isYou: id === voterId,
       })),
   };
@@ -279,9 +292,17 @@ function closestSpot(room, votes, total) {
   return best?.yes ? { spotId: best.spotId, yes: best.yes, total } : null;
 }
 
+function roundResult(room) {
+  const votes = tallyVotes(room);
+  const everyoneDone = allFinished(room.people, room.finished);
+  const finalMatches = computeMatches(votes);
+  const closest = everyoneDone && !finalMatches.length ? closestSpot(room, votes, Object.keys(room.people).length) : null;
+  return { everyoneDone, finalMatches, closest };
+}
+
 function allFinished(people, finished) {
   const ids = Object.keys(people);
-  return ids.length >= 2 && ids.every(id => finished[id]);
+  return ids.length >= 2 && ids.every(id => finished[id] || people[id].skipped);
 }
 
 // Vote keys are "voterId:spotId" -> yes | no. Voter ids never contain a colon.

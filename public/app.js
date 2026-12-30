@@ -134,6 +134,7 @@ const state = {
     pusherClient: null,
     channel: null,
     avatars: {}, // public id -> photo, for this room
+    stillSwiping: [], // first names of people the room is waiting on
     round: 1, // goes up each time the room swipes "6 more"
     roundStart: 0, // where this round begins in candidates
     chosenShown: false,
@@ -761,6 +762,7 @@ function startNewRoom(code) {
     tallyBySpot: {},
     avatars: {},
     lastSwipe: null,
+    stillSwiping: [],
     round: 1,
     roundStart: 0,
     chosenShown: false,
@@ -862,12 +864,16 @@ async function refreshRoom() {
     if (!inRoom()) return;
     if (!beforeSwiping()) {
       renderFriends(data.people);
+      renderWaiting(data.people);
       loadAvatars(data.people);
       if (data.chosen) { showChosen(data.chosen); return; }
       if (data.round > state.group.round) { await loadMoreSpots(); return; }
       if (data.everyoneDone && state.group.markedFinished) {
         // Covers polling, and phones that were asleep when the event went out
-        if (!state.group.sessionEndedShown) showSessionEnd(data.matches, data.closest);
+        // or a result that changed because someone we finished without came back.
+        const onEnd = document.documentElement.dataset.screen === 'session-end';
+        const changed = state.group.endResult !== JSON.stringify([data.matches, data.closest]);
+        if (!state.group.sessionEndedShown || (onEnd && changed)) showSessionEnd(data.matches, data.closest);
         return;
       }
       applyMatches(data.matches);
@@ -1007,8 +1013,10 @@ function buildSwipeStack() {
   $('#rs-progress').textContent = `${state.group.swipeIndex - state.group.roundStart}/${state.group.candidates.length - state.group.roundStart}`;
   renderSwipeProgress();
   if (remaining.length === 0) {
-    area.innerHTML = `<div class="swipe-loading"><p>You've swiped them all. Waiting on the others…</p>${state.group.lastSwipe ? '<button type="button" class="text-btn">Undo last swipe</button>' : ''}</div>`;
-    const undo = area.querySelector('button');
+    area.innerHTML = `<div class="swipe-loading"><p id="waiting-text"></p><button type="button" class="ghost-btn" id="finish-without">Finish without them</button>${state.group.lastSwipe ? '<button type="button" class="text-btn">Undo last swipe</button>' : ''}</div>`;
+    renderWaiting();
+    $('#finish-without').onclick = () => $('#finish-modal').showModal();
+    const undo = area.querySelector('.text-btn');
     if (undo) undo.onclick = undoSwipe;
     $('#swipe-controls').hidden = true;
     // Tell the server this voter is done with their stack
@@ -1048,6 +1056,30 @@ function queueRoomPost(action, body) {
   roomQueue = sent.catch(e => console.error(e));
   return sent;
 }
+
+// Who the room is still waiting on, once you've swiped everything
+function renderWaiting(people) {
+  if (people) state.group.stillSwiping = people.filter(p => !p.isYou && !p.finished && !p.skipped).map(p => p.name.split(' ')[0]);
+  const names = state.group.stillSwiping;
+  const modal = $('#finish-modal');
+  if (!names.length && modal.open) modal.close();
+  const text = $('#waiting-text');
+  if (!text) return;
+  const who = names.length > 2 ? `${names.length} people` : names.join(' and ') || 'the others';
+  text.textContent = `You've swiped them all. Waiting on ${who}…`;
+  $('#finish-without').hidden = !names.length;
+  $('#finish-modal-text').textContent = `${who} ${names.length > 1 ? 'are' : 'is'} still swiping. Any votes they've made still count.`;
+}
+$('#finish-wait').onclick = () => $('#finish-modal').close();
+$('#finish-anyway').onclick = async () => {
+  $('#finish-modal').close();
+  try {
+    await queueRoomPost('finish-without', { round: state.group.round });
+    await refreshRoom();
+  } catch (e) {
+    toast(e.message, 3500);
+  }
+};
 
 async function postFinish() {
   const { round } = state.group;
@@ -1249,7 +1281,8 @@ async function connectToRoom() {
   });
 
   channel.bind('session-ended', (data) => {
-    if (state.group.sessionEndedShown) return;
+    // Finished without us: keep swiping, our votes still count
+    if (state.group.sessionEndedShown || !state.group.markedFinished) return;
     showSessionEnd(data.matches || [], data.closest);
   });
 
@@ -1375,7 +1408,9 @@ function disconnectRoom() {
 
 function showSessionEnd(matchIds, closest) {
   state.group.sessionEndedShown = true;
+  state.group.endResult = JSON.stringify([matchIds || [], closest || null]);
   state.group.searching = false;
+  if ($('#finish-modal').open) $('#finish-modal').close();
   const matchSpots = (matchIds || [])
     .map(id => state.group.candidates.find(c => (c.id || c.name) === id))
     .filter(Boolean);

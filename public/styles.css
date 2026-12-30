@@ -709,6 +709,7 @@ html[data-screen="match"] .match-burst .ghost-btn { background: var(--white); }
 }
 
 .swipe-area { position: relative; height: 470px; margin-bottom: 1.5rem; }
+.swipe-loading .ghost-btn { width: auto; padding: 0 24px; }
 .swipe-loading {
   position: absolute;
   inset: 0;

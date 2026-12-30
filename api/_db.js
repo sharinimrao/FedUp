@@ -59,10 +59,11 @@ export async function addRoomPerson(code, voterId, person, avatars) {
   return rows.length > 0;
 }
 
-export async function saveRoomAnswer(code, voterId, answer) {
+// Merges into what's already saved about one person.
+export async function updateRoomPerson(code, voterId, changes) {
   await sql`
     UPDATE rooms SET
-      people = jsonb_set(people, ARRAY[${voterId}::text], (people -> ${voterId}::text) || ${JSON.stringify(answer)}::jsonb),
+      people = jsonb_set(people, ARRAY[${voterId}::text], (people -> ${voterId}::text) || ${JSON.stringify(changes)}::jsonb),
       expires_at = now() + interval '1 hour'
     WHERE code = ${code} AND jsonb_exists(people, ${voterId}::text)
   `;
