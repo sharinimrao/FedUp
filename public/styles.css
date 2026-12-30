@@ -442,8 +442,8 @@ input[type="range"]::-moz-range-thumb {
 .dist-out { font-weight: 700; }
 
 /* ---------- Chips ---------- */
-.pill-row, .quickpick-row, .dietary-row, .price-pills { display: flex; flex-wrap: wrap; gap: 8px; }
-.pill, .quickpick-chip, .dietary-chip, .price-pill {
+.pill-row, .dietary-row, .price-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.pill, .dietary-chip, .price-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -459,9 +459,8 @@ input[type="range"]::-moz-range-thumb {
   white-space: nowrap;
   transition: background 0.15s;
 }
-.quickpick-chip { padding-left: 12px; }
 .price-pill { flex: 1; }
-.pill.selected, .quickpick-chip.selected, .dietary-chip.selected, .price-pill.selected {
+.pill.selected, .dietary-chip.selected, .price-pill.selected {
   background: var(--electricity);
   font-weight: 600;
   --icon-a: var(--mandarin);
@@ -1064,6 +1063,13 @@ html[data-screen="match"] .match-burst .ghost-btn { background: var(--white); }
 }
 .friend-add-btn { background: var(--espresso); color: var(--white); }
 .friend-add-btn:disabled { background: var(--white); color: var(--gray); cursor: default; }
+
+.lobby-note { color: var(--gray); font-weight: 400; font-size: 14px; }
+.lobby-badge { flex-shrink: 0; padding: 7px 14px; border-radius: var(--r-pill); font-weight: 600; font-size: 14px; color: var(--gray); }
+.lobby-badge.ready { background: var(--electricity); color: var(--espresso); }
+#screen-lobby .page-title { margin-top: 1.5rem; }
+#screen-lobby .page-sub { margin-bottom: 1.25rem; }
+#lobby-start { margin-top: 1rem; }
 
 /* ---------- Profile / settings ---------- */
 .profile-header { text-align: center; margin: 0.5rem 0 1.5rem; }

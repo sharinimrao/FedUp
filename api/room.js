@@ -1,4 +1,5 @@
 import { kv } from './_kv.js';
+import { geocode } from './restaurants.js';
 
 function genCode() {
   const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -14,10 +15,13 @@ export default async function handler(req, res) {
 
   try {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
-    const { candidates, location } = body;
-    if (!candidates || !Array.isArray(candidates) || candidates.length === 0) {
-      return res.status(400).json({ error: 'Missing candidates' });
+    const { location, hostVoterId, hostName } = body;
+    if (!location || !/^[\w-]{1,40}$/.test(hostVoterId || '')) {
+      return res.status(400).json({ error: 'Missing location or host' });
     }
+    // Resolve the location now, so a typo fails here and not after everyone
+    // has joined and answered.
+    const geo = await geocode(body.coords || String(location));
 
     let code;
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -29,7 +33,11 @@ export default async function handler(req, res) {
     const room = {
       code,
       location,
-      candidates,
+      coords: { lat: geo.lat, lng: geo.lng },
+      price: ['$', '$$', '$$$', '$$$$'].includes(body.price) ? body.price : '$$',
+      distance: Math.min(25, Math.max(1, Number(body.distance) || 5)),
+      hostVoterId,
+      candidates: null, // filled in when the host starts, from everyone's answers
       participants: 1,
       votes: {},
       createdAt: Date.now(),
@@ -37,7 +45,13 @@ export default async function handler(req, res) {
 
     await kv.set(`room:${code}`, room, { ex: 3600 });
 
-    return res.status(200).json({ code, candidates });
+    // Who's in the room, one hash field per person (see room/[code].js)
+    await kv.hset(`room:${code}:people`, {
+      [hostVoterId]: { name: String(hostName || 'Host').slice(0, 40), joinedAt: Date.now(), ready: false },
+    });
+    await kv.expire(`room:${code}:people`, 3600);
+
+    return res.status(200).json({ code });
   } catch (e) {
     console.error('Room create error:', e);
     return res.status(500).json({ error: e.message });

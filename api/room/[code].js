@@ -1,5 +1,11 @@
 import { kv } from '../_kv.js';
 import { publish } from '../_pusher.js';
+import { searchForGroup } from '../restaurants.js';
+
+const ROOM_TTL = 3600;
+const DIETARY = ['Gluten-Free', 'Vegetarian'];
+const validId = (id) => /^[\w-]{1,40}$/.test(id || '');
+const cleanText = (s, max) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, max);
 
 export default async function handler(req, res) {
   const url = new URL(req.url, `https://${req.headers.host}`);
@@ -17,11 +23,99 @@ export default async function handler(req, res) {
     return res.status(404).json({ error: 'Room not found' });
   }
 
+  // Each person's name and answers live in their own hash field, so two people
+  // answering at the same moment can't overwrite each other.
+  const peopleKey = `${key}:people`;
+  const channel = `presence-room-${room.code}`;
+  const started = Array.isArray(room.candidates);
+  const body = req.method === 'POST' ? (typeof req.body === 'string' ? JSON.parse(req.body) : req.body) || {} : {};
+
+  // POST /api/room/{code}/join — enter the lobby (safe to repeat)
+  if (req.method === 'POST' && action === 'join') {
+    if (!validId(body.voterId)) return res.status(400).json({ error: 'Missing voterId' });
+    if (!started) {
+      const added = await kv.hsetnx(peopleKey, body.voterId, {
+        name: cleanText(body.name, 40) || 'Guest', joinedAt: Date.now(), ready: false,
+      });
+      await kv.expire(peopleKey, ROOM_TTL);
+      if (added) await publish(channel, 'lobby-updated', {});
+    }
+    return res.status(200).json(await lobbyState(room, peopleKey, body.voterId));
+  }
+
+  // POST /api/room/{code}/answer — save one person's cravings and dietary needs
+  if (req.method === 'POST' && action === 'answer') {
+    if (!validId(body.voterId)) return res.status(400).json({ error: 'Missing voterId' });
+    if (!started) {
+      const existing = await kv.hget(peopleKey, body.voterId);
+      await kv.hset(peopleKey, {
+        [body.voterId]: {
+          name: existing?.name || cleanText(body.name, 40) || 'Guest',
+          joinedAt: existing?.joinedAt || Date.now(),
+          ready: true,
+          cravings: (Array.isArray(body.cravings) ? body.cravings : []).slice(0, 8).map(c => cleanText(c, 30)).filter(Boolean),
+          text: cleanText(body.text, 60),
+          dietary: DIETARY.filter(d => Array.isArray(body.dietary) && body.dietary.includes(d)),
+        },
+      });
+      await Promise.all([kv.expire(peopleKey, ROOM_TTL), kv.expire(key, ROOM_TTL)]);
+      await publish(channel, 'lobby-updated', {});
+    }
+    return res.status(200).json(await lobbyState(room, peopleKey, body.voterId));
+  }
+
+  // POST /api/room/{code}/leave — drop out of the lobby
+  if (req.method === 'POST' && action === 'leave') {
+    if (!started && validId(body.voterId)) {
+      await kv.hdel(peopleKey, body.voterId);
+      await publish(channel, 'lobby-updated', {});
+    }
+    return res.status(200).json({ ok: true });
+  }
+
+  // POST /api/room/{code}/start — host only: search from everyone's answers
+  if (req.method === 'POST' && action === 'start') {
+    if (started) return res.status(200).json({ ok: true });
+    if (!body.voterId || body.voterId !== room.hostVoterId) {
+      return res.status(403).json({ error: 'Only the host can start' });
+    }
+    const people = (await kv.hgetall(peopleKey)) || {};
+    const answers = Object.values(people).filter(p => p.ready);
+    if (!answers.length) return res.status(400).json({ error: 'Nobody has answered yet' });
+
+    // A double tap must not run (and pay for) the search twice
+    const lockKey = `${key}:starting`;
+    if (!(await kv.set(lockKey, 1, { nx: true, ex: 60 }))) return res.status(202).json({ ok: true, searching: true });
+    try {
+      await publish(channel, 'searching', {});
+      const { restaurants, widenedTo } = await searchForGroup(req, {
+        coords: room.coords, price: room.price, distance: room.distance, answers,
+      });
+      if (!restaurants.length) {
+        await publish(channel, 'search-failed', {});
+        return res.status(422).json({ error: 'Nothing matched nearby. Try different cravings, or a new room with a bigger distance.' });
+      }
+      room.candidates = restaurants;
+      room.widenedTo = widenedTo;
+      room.voters = Object.keys(people);
+      room.participants = room.voters.length;
+      await kv.set(key, room, { ex: ROOM_TTL });
+      await publish(channel, 'started', {});
+      return res.status(200).json({ ok: true });
+    } catch (e) {
+      console.error('Room start error:', e);
+      await publish(channel, 'search-failed', {});
+      return res.status(500).json({ error: 'Search failed. Try again.' });
+    } finally {
+      await kv.del(lockKey);
+    }
+  }
+
   // GET /api/room/{code} — fetch room data; increment participant count if voterId is new
   if (req.method === 'GET' && !action) {
     const voterId = url.searchParams.get('voterId');
     if (!room.voters) room.voters = [];
-    if (voterId && !room.voters.includes(voterId)) {
+    if (started && voterId && !room.voters.includes(voterId)) {
       room.voters.push(voterId);
       room.participants = room.voters.length;
       await kv.set(key, room, { ex: 3600 });
@@ -31,7 +125,8 @@ export default async function handler(req, res) {
       });
     }
     return res.status(200).json({
-      candidates: room.candidates,
+      candidates: room.candidates || [],
+      widenedTo: room.widenedTo || null,
       code: room.code,
       location: room.location,
       participants: room.participants || 1,
@@ -41,8 +136,10 @@ export default async function handler(req, res) {
   // GET /api/room/{code}/state — current state snapshot (used by polling fallback)
   if (req.method === 'GET' && action === 'state') {
     const matches = computeMatches(room);
+    const lobby = started ? { started } : await lobbyState(room, peopleKey, url.searchParams.get('voterId'));
     return res.status(200).json({
-      participants: room.participants || 1,
+      ...lobby,
+      participants: started ? room.participants || 1 : lobby.people.length,
       matches,
       totalSwiped: Object.keys(room.votes || {}).length,
     });
@@ -50,7 +147,6 @@ export default async function handler(req, res) {
 
   // POST /api/room/{code}/vote — record a vote
   if (req.method === 'POST' && action === 'vote') {
-    const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
     const { spotId, vote, voterId } = body;
 
     if (!room.votes) room.votes = {};
@@ -107,7 +203,6 @@ export default async function handler(req, res) {
 
   // POST /api/room/{code}/finish — mark a voter as having finished their stack
   if (req.method === 'POST' && action === 'finish') {
-    const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
     const { voterId } = body;
 
     if (!room.voters) room.voters = [];
@@ -149,6 +244,14 @@ export default async function handler(req, res) {
   }
 
   return res.status(404).json({ error: 'Not found' });
+}
+
+// What the lobby shows. Other people's voter ids and answers stay on the server.
+async function lobbyState(room, peopleKey, voterId) {
+  const people = Object.entries((await kv.hgetall(peopleKey)) || {})
+    .sort(([, a], [, b]) => a.joinedAt - b.joinedAt)
+    .map(([id, p]) => ({ name: p.name, ready: !!p.ready, isHost: id === room.hostVoterId, isYou: id === voterId }));
+  return { started: Array.isArray(room.candidates), isHost: !!voterId && voterId === room.hostVoterId, people };
 }
 
 function computeMatches(room) {

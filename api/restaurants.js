@@ -15,7 +15,7 @@ function priceToSymbol(level) {
   return ['$', '$', '$$', '$$$', '$$$$'][level] || '$$';
 }
 
-async function geocode(query) {
+export async function geocode(query) {
   if (/^-?\d+\.?\d*,-?\d+\.?\d*$/.test(query)) {
     const [lat, lng] = query.split(',').map(Number);
     return { lat, lng, formatted: query };
@@ -204,6 +204,80 @@ function reviewWeight(reviewCount) {
   return Math.log10(Math.min(reviewCount || 0, REVIEW_COUNT_CAP) + 10);
 }
 
+function scorePlace(p, personalization) {
+  return (p.rating || 0) * reviewWeight(p.userRatingCount) * rankingBoost(p.displayName?.text || '', personalization);
+}
+
+// Turns everyone's answers into Places queries. Every query carries the whole
+// group's dietary needs. Each person's most popular craving goes in first, so
+// nobody is left out, then the rest by how many people asked for them.
+const MAX_GROUP_QUERIES = 8;
+export function buildGroupQueries(answers) {
+  const counts = new Map(); // lowercased craving -> { label, count }
+  const perPerson = answers.map(a => {
+    const wants = [...(a.cravings || []), a.text].filter(Boolean);
+    const keys = [...new Set(wants.map(w => w.toLowerCase()))];
+    keys.forEach(k => {
+      const entry = counts.get(k) || { label: wants.find(w => w.toLowerCase() === k), count: 0 };
+      entry.count++;
+      counts.set(k, entry);
+    });
+    return keys;
+  });
+  const byPopularity = (a, b) => counts.get(b).count - counts.get(a).count;
+  const firstPicks = perPerson.filter(keys => keys.length).map(keys => [...keys].sort(byPopularity)[0]).sort(byPopularity);
+  const ordered = [...new Set([...firstPicks, ...[...counts.keys()].sort(byPopularity)])].slice(0, MAX_GROUP_QUERIES);
+
+  const dietary = [...new Set(answers.flatMap(a => a.dietary || []))];
+  const diet = dietary.map(d => d.toLowerCase()).join(' ');
+  const cravings = ordered.map(k => counts.get(k).label);
+  const fallback = `${diet} restaurant`.trim();
+  return { cravings, dietary, fallback, queries: cravings.length ? cravings.map(c => `${diet} ${c} restaurant`.trim()) : [fallback] };
+}
+
+// One candidate list for a whole room. Takes the best place from each craving
+// in turn, so one highly rated cuisine can't fill the entire stack.
+export async function searchForGroup(req, { coords, price, distance, answers, count = 10 }) {
+  if (!GOOGLE_KEY) throw new Error('Server missing GOOGLE_PLACES_API_KEY');
+  const { cravings, queries, fallback } = buildGroupQueries(answers);
+  const priceRange = PRICE_MAP[price] || PRICE_MAP['$$'];
+  const personalization = await fetchPersonalizationSignals(req);
+  const params = { cuisines: cravings, price };
+
+  const run = async (terms, miles) => {
+    const lists = await Promise.all(terms.map(query => searchPlaces({
+      lat: coords.lat, lng: coords.lng, radiusMeters: Math.min(50000, miles * 1609),
+      query, minPrice: priceRange.min, maxPrice: priceRange.max,
+    })));
+    const ranked = lists.map(list => list
+      .map(p => ({ ...p, _distance: p.location ? distanceMiles(coords.lat, coords.lng, p.location.latitude, p.location.longitude) : 999 }))
+      .filter(p => p._distance <= miles && !personalization.beenThereNames.has((p.displayName?.text || '').toLowerCase()))
+      .sort((a, b) => scorePlace(b, personalization) - scorePlace(a, personalization)));
+    const picked = new Map();
+    while (picked.size < count && ranked.some(list => list.length)) {
+      for (const list of ranked) {
+        while (list.length && picked.has(list[0].id)) list.shift();
+        if (list.length && picked.size < count) { const p = list.shift(); picked.set(p.id, p); }
+      }
+    }
+    return [...picked.values()];
+  };
+
+  // If cravings turn up nothing, relax them, then the distance. Dietary needs
+  // stay in every query and the budget never changes.
+  let miles = distance;
+  let places = await run(queries, miles);
+  if (!places.length && cravings.length) places = await run([fallback], miles);
+  if (!places.length) {
+    miles = Math.min(30, Math.max(10, distance * 2));
+    places = await run([...new Set([...queries, fallback])], miles);
+  }
+  return {
+    restaurants: places.map(p => ({ ...formatRestaurant(p, params, personalization), distance: p._distance })),
+    widenedTo: places.length && miles > distance ? miles : null,
+  };
+}
+
 // GET /api/restaurants?photo=places/XXX/photos/YYY&w=400 — proxies a Places
 // photo without exposing GOOGLE_PLACES_API_KEY to the browser. Google's photo
 // endpoint 302s to a public googleusercontent.com URL that needs no key, so
@@ -310,11 +384,7 @@ export default async function handler(req, res) {
       _distance: p.location ? distanceMiles(geo.lat, geo.lng, p.location.latitude, p.location.longitude) : 999,
     })).filter(p => p._distance <= params.distance);
 
-    placesWithDist.sort((a, b) => {
-      const scoreA = (a.rating || 0) * reviewWeight(a.userRatingCount) * rankingBoost(a.displayName?.text || '', personalization);
-      const scoreB = (b.rating || 0) * reviewWeight(b.userRatingCount) * rankingBoost(b.displayName?.text || '', personalization);
-      return scoreB - scoreA;
-    });
+    placesWithDist.sort((a, b) => scorePlace(b, personalization) - scorePlace(a, personalization));
 
     const count = params.count || 6;
     const top = placesWithDist.slice(0, count);

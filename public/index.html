@@ -285,38 +285,60 @@
     </div>
 
     <div class="field">
-      <label for="group-preferences-search"><svg class="icon icon-xs"><use href="#i-search"></use></svg> Preferences:</label>
-      <input type="text" id="group-preferences-search" placeholder="Search any cuisine or craving…" autocomplete="off" />
+      <div class="field-label">Price</div>
+      <div class="price-pills" id="group-price"></div>
     </div>
 
     <div class="field">
-      <label>Quick Picks:</label>
-      <div class="quickpick-row" id="group-quickpicks"></div>
+      <label for="group-distance">Within <span class="dist-out" id="group-dist-out">5 mi</span></label>
+      <input type="range" id="group-distance" min="1" max="25" step="1" value="5" />
     </div>
 
-    <div class="field">
-      <label>What sounds good?</label>
-      <div class="pill-row" id="group-cuisines"></div>
-    </div>
-
-    <div class="field">
-      <label>Dietary Preferences:</label>
-      <div class="dietary-row" id="group-dietary"></div>
-    </div>
-
-          <div class="field">
-        <label>Price</label>
-        <div class="price-pills" id="group-price"></div>
-      </div>
-      <div class="field">
-        <label>Within <span class="dist-out" id="group-dist-out">5 mi</span></label>
-        <input type="range" id="group-distance" min="1" max="25" step="1" value="5" />
-      </div>
+    <p class="page-sub">Everyone adds their own cravings after they join.</p>
 
     <button class="primary-btn" id="create-confirm">
       <span>Generate Room</span>
       <span class="btn-arrow">→</span>
     </button>
+  </section>
+
+  <section class="screen" id="screen-mood">
+    <button class="back-btn" id="mood-back" aria-label="Back"><svg class="icon icon-md"><use href="#i-back"></use></svg></button>
+    <h2 class="page-title">What are you in the mood for?</h2>
+    <p class="page-sub">Pick a few, or none if you're easy.</p>
+
+    <div class="field">
+      <div class="pill-row" id="mood-cravings"></div>
+    </div>
+
+    <div class="field">
+      <label for="mood-text">Anything else? <span class="hint">optional</span></label>
+      <input type="text" id="mood-text" placeholder="something spicy" maxlength="60" autocomplete="off" />
+    </div>
+
+    <div class="field">
+      <div class="field-label">Dietary needs <span class="hint" id="mood-dietary-hint" hidden>from your profile</span></div>
+      <div class="dietary-row" id="mood-dietary"></div>
+    </div>
+
+    <button class="primary-btn" id="mood-submit">I'm ready</button>
+  </section>
+
+  <section class="screen" id="screen-lobby">
+    <div class="room-header">
+      <button class="back-btn" id="lobby-back" aria-label="Leave room"><svg class="icon icon-md"><use href="#i-back"></use></svg></button>
+      <div class="rc-label">room code</div>
+      <div class="rc-code" id="lobby-code">····</div>
+      <button class="text-btn share-btn" id="share-lobby-btn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13"/></svg>
+        share
+      </button>
+    </div>
+    <h2 class="page-title">Who's in</h2>
+    <p class="page-sub" id="lobby-status" aria-live="polite"></p>
+    <div id="lobby-people"></div>
+    <button class="text-btn" id="lobby-edit">Change my answers</button>
+    <button class="primary-btn" id="lobby-start" hidden>Find our spots</button>
   </section>
 
   <section class="screen" id="screen-room">

@@ -5,7 +5,7 @@
 A web app that solves the group restaurant decision problem two ways:
 
 - **Solo mode** — Tell it what you're craving, what you're not, your price ceiling and distance. Get six real curated picks. No infinite scroll.
-- **Group mode** — Host creates a room with a 4-letter code. Everyone joins on their own phone and swipes through the candidates. First mutual yes wins. The match screen pops on every phone at once.
+- **Group mode** — Host sets location, price and distance and gets a 4-letter code. Everyone joins on their own phone, says what they're in the mood for, and the search is built from everyone's cravings and dietary needs. Then they all swipe through the candidates. First mutual yes wins. The match screen pops on every phone at once.
 
 ## How it works
 

@@ -1,5 +1,5 @@
 const CUISINES = ['Pizza','Burgers','Mexican','Chinese','Thai','Japanese','Italian','Indian','BBQ','Sushi','Mediterranean','Vietnamese','Korean','American','Breakfast','Seafood','Dessert','Boba','Bars','Smoothies/Juice','Coffee'];
-const CUISINES_SHOWN = 8; // Pick for me shows these, the rest sit behind "More"
+const CUISINES_SHOWN = 8; // chips on Pick for me (rest behind "More") and the group mood step
 const SOLO_SPOTS = 3;
 const SOLO_PRICES = ['$', '$$', '$$$'].map(p => ({ label: p, value: p }));
 const SOLO_DISTANCES = [ // miles
@@ -9,11 +9,6 @@ const SOLO_DISTANCES = [ // miles
 ];
 const PRICES = ['$','$$','$$$','$$$$'];
 function icon(name, sizeClass = 'icon-md') { return `<svg class="icon ${sizeClass}"><use href="#i-${name}"></use></svg>`; }
-const QUICKPICKS = [
-  { label: 'Coffee', icon: icon('coffee', 'icon-sm'), cuisine: 'Coffee' },
-  { label: 'Drinks', icon: icon('cocktail', 'icon-sm'), cuisine: 'Bars' },
-  { label: 'Sweet', icon: icon('cupcake', 'icon-sm'), cuisine: 'Dessert' },
-];
 const DIETARY_OPTIONS = ['Gluten-Free', 'Vegetarian'];
 function foodIcon(sizeClass = 'icon-md') { return icon('ramen', sizeClass); }
 
@@ -75,7 +70,7 @@ function wireQuickSaveButtons(root, spot) {
   wire(wishBtn, addWishList, 'Added to wish list');
 }
 
-const TOPBAR_SCREENS = new Set(['home', 'room', 'match']);
+const TOPBAR_SCREENS = new Set(['home', 'lobby', 'room', 'match']);
 // Sub-pages reached from Profile keep the Profile tab lit.
 const NAV_TAB_FOR = { wishlist: 'profile', friends: 'profile', settings: 'profile' };
 const BOTTOM_NAV_SCREENS = new Set(['home', 'saved', 'wishlist', 'friends', 'profile', 'settings']);
@@ -128,9 +123,9 @@ const state = {
     roomCode: null,
     isHost: false,
     location: '',
-    cuisines: new Set(),
     price: '$$',
     distance: 5,
+    answers: null, // { cravings: Set, text, dietary: Set, sent } for the current room
     candidates: [],
     swipeIndex: 0,
     myVotes: {},
@@ -209,19 +204,6 @@ function renderPills(containerId, items, selectedSet, modifier, oppositeSet) {
         $('#solo-cuisine-count').textContent = selectedSet.size ? `${selectedSet.size} picked` : 'tap any that fit';
       }
     };
-    c.appendChild(b);
-  });
-}
-
-function renderQuickpicks(containerId, selectedSet, onToggle) {
-  const c = $(containerId);
-  c.innerHTML = '';
-  QUICKPICKS.forEach(qp => {
-    const b = document.createElement('button');
-    b.className = 'quickpick-chip' + (selectedSet.has(qp.cuisine) ? ' selected' : '');
-    b.type = 'button';
-    b.innerHTML = `${qp.icon} ${qp.label}`;
-    b.onclick = () => onToggle(qp.cuisine);
     c.appendChild(b);
   });
 }
@@ -336,24 +318,7 @@ function buildSoloScreen() {
 }
 
 function buildGroupSetupScreen() {
-  if (!state.group._seededDietary) {
-    state.group._seededDietary = true;
-    getDietaryPrefs().forEach(p => state.group.cuisines.add(p));
-  }
-  renderPills('#group-cuisines', CUISINES, state.group.cuisines, null, null);
-  renderQuickpicks('#group-quickpicks', state.group.cuisines, (cuisine) => {
-    if (state.group.cuisines.has(cuisine)) state.group.cuisines.delete(cuisine);
-    else state.group.cuisines.add(cuisine);
-    buildGroupSetupScreen();
-  });
-  renderDietary('#group-dietary', state.group.cuisines, (opt) => {
-    if (state.group.cuisines.has(opt)) state.group.cuisines.delete(opt);
-    else state.group.cuisines.add(opt);
-    buildGroupSetupScreen();
-  });
-  const onGroupPrice = (p) => { state.group.price = p; renderPrice('#group-price', state.group.price, onGroupPrice); };
-  renderPrice('#group-price', state.group.price, onGroupPrice);
-  wirePreferencesSearch('#group-preferences-search', '#group-cuisines');
+  renderPrice('#group-price', state.group.price, (p) => { state.group.price = p; buildGroupSetupScreen(); });
 }
 
 function paintSlider(el) {
@@ -634,15 +599,15 @@ $('#join-confirm').onclick = async () => {
   const code = $('#room-code-input').value.trim();
   if (code.length !== 4) { toast('Need a 4-character code'); return; }
   try {
-    const r = await fetch(`/api/room/${code}?voterId=${encodeURIComponent(state.group.voterId)}`);
-    if (!r.ok) throw new Error('Room not found');
-    const room = await r.json();
-    state.group.roomCode = code;
-    state.group.isHost = false;
-    state.group.candidates = room.candidates;
-    state.group.swipeIndex = 0;
-    state.group.myVotes = {};
-    enterRoom();
+    const lobby = await roomPost('join', { name: myName() }, code);
+    startNewRoom(code);
+    if (lobby.started) {
+      // Too late to shape the search, so go straight to swiping
+      await loadStack();
+      return;
+    }
+    openMood();
+    connectToRoom();
   } catch (e) {
     toast(e.message);
   }
@@ -657,32 +622,203 @@ $('#create-confirm').onclick = async () => {
   btn.querySelector('span').textContent = 'Building room…';
 
   try {
-    const data = await fetchRestaurants({
-      location: loc,
-      cuisines: Array.from(state.group.cuisines),
-      vetoes: [],
-      price: state.group.price,
-      distance: state.group.distance,
-      count: 10,
-    });
     const r = await fetch('/api/room', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ candidates: data.restaurants, location: loc, hostVoterId: state.group.voterId }),
+      body: JSON.stringify({
+        location: loc,
+        coords: $('#group-location').dataset.coords,
+        price: state.group.price,
+        distance: state.group.distance,
+        hostVoterId: state.group.voterId,
+        hostName: myName(),
+      }),
     });
     const room = await r.json();
-    state.group.roomCode = room.code;
-    state.group.candidates = data.restaurants;
-    state.group.swipeIndex = 0;
-    state.group.myVotes = {};
-    enterRoom();
+    if (!r.ok) throw new Error(room.error || 'Failed to create room');
+    startNewRoom(room.code);
+    openMood();
+    connectToRoom();
   } catch (e) {
     toast(e.message || 'Failed to create room');
   } finally {
     btn.disabled = false;
-    btn.querySelector('span').textContent = 'Generate room';
+    btn.querySelector('span').textContent = 'Generate Room';
   }
 };
+
+/* ---------- Group: mood step and lobby ---------- */
+function myName() { return state.currentUser ? state.currentUser.name : getOrCreateAnonName(); }
+
+async function roomPost(action, body = {}, code = state.group.roomCode) {
+  const r = await fetch(`/api/room/${code}/${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ voterId: state.group.voterId, ...body }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || 'Something went wrong');
+  return data;
+}
+
+function startNewRoom(code) {
+  disconnectRoom();
+  Object.assign(state.group, {
+    roomCode: code,
+    candidates: [],
+    swipeIndex: 0,
+    myVotes: {},
+    matchedSpots: [],
+    tallyBySpot: {},
+    searching: false,
+    answers: { cravings: new Set(), text: '', dietary: new Set(getDietaryPrefs()), sent: false },
+  });
+  state.lastMatch = null;
+  renderMatchesCount(0);
+}
+
+function beforeSwiping() {
+  return ['mood', 'lobby'].includes(document.documentElement.dataset.screen);
+}
+
+function openMood() {
+  const { answers } = state.group;
+  renderPills('#mood-cravings', CUISINES.slice(0, CUISINES_SHOWN), answers.cravings, null, null);
+  $('#mood-text').value = answers.text;
+  renderMoodDietary();
+  show('mood');
+}
+
+function renderMoodDietary() {
+  const { dietary } = state.group.answers;
+  $('#mood-dietary-hint').hidden = getDietaryPrefs().size === 0;
+  // Only changes this room, not the saved profile
+  renderDietary('#mood-dietary', dietary, (opt) => {
+    if (dietary.has(opt)) dietary.delete(opt); else dietary.add(opt);
+    renderMoodDietary();
+  });
+}
+
+$('#mood-submit').onclick = async () => {
+  const { answers } = state.group;
+  answers.text = $('#mood-text').value.trim();
+  const btn = $('#mood-submit');
+  btn.disabled = true;
+  try {
+    const lobby = await roomPost('answer', {
+      name: myName(),
+      cravings: [...answers.cravings],
+      text: answers.text,
+      dietary: [...answers.dietary],
+    });
+    answers.sent = true;
+    if (lobby.started) { await loadStack(); return; }
+    openLobby(lobby);
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+function openLobby(lobby) {
+  $('#lobby-code').textContent = state.group.roomCode;
+  renderLobby(lobby);
+  show('lobby');
+}
+
+function renderLobby({ people, isHost }) {
+  const waiting = people.filter(p => !p.ready).length;
+  const { searching } = state.group;
+  $('#lobby-people').innerHTML = people.map(p => {
+    const note = [p.isYou && 'you', p.isHost && 'host'].filter(Boolean).join(', ');
+    return `
+    <div class="friend-row">
+      <span class="friend-name">${escapeHtml(p.name)}${note ? ` <span class="lobby-note">${note}</span>` : ''}</span>
+      <span class="lobby-badge${p.ready ? ' ready' : ''}">${p.ready ? 'Ready' : 'Choosing…'}</span>
+    </div>
+  `;
+  }).join('');
+  let status;
+  if (searching) status = 'Finding spots for everyone…';
+  else if (people.length < 2) status = 'Share the code so your friends can join.';
+  else if (waiting) status = `Waiting on ${waiting} ${waiting === 1 ? 'person' : 'people'}.`;
+  else status = isHost ? "Everyone's ready." : "Everyone's ready. Waiting for the host to start.";
+  $('#lobby-status').textContent = status;
+  $('#lobby-edit').hidden = searching;
+  const start = $('#lobby-start');
+  start.hidden = !isHost;
+  start.disabled = searching || people.length < 2;
+  start.textContent = searching ? 'Searching…' : waiting && people.length > 1 ? 'Start without them' : 'Find our spots';
+}
+
+// Pulls the lobby from the server. Runs on every room event, on the polling
+// fallback, and when a phone wakes up.
+async function refreshLobby() {
+  const code = state.group.roomCode;
+  if (!code || !beforeSwiping()) return;
+  try {
+    const r = await fetch(`/api/room/${code}/state?voterId=${encodeURIComponent(state.group.voterId)}`);
+    if (!r.ok) return;
+    const data = await r.json();
+    if (code !== state.group.roomCode || !beforeSwiping()) return;
+    if (data.started) await loadStack();
+    else renderLobby(data);
+  } catch (e) { console.error(e); }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshLobby(); });
+
+let loadingStack = false;
+async function loadStack() {
+  if (loadingStack) return;
+  loadingStack = true;
+  try {
+    const code = state.group.roomCode;
+    const r = await fetch(`/api/room/${code}?voterId=${encodeURIComponent(state.group.voterId)}`);
+    if (!r.ok) throw new Error('Could not load the spots');
+    const room = await r.json();
+    if (code !== state.group.roomCode) return;
+    state.group.candidates = room.candidates;
+    state.group.location = room.location;
+    state.group.swipeIndex = 0;
+    enterRoom();
+    $('#rs-people').textContent = room.participants;
+    if (room.widenedTo) toast(`Not much nearby, so we looked up to ${room.widenedTo} mi`, 3500);
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    loadingStack = false;
+  }
+}
+
+function setSearching(on) {
+  state.group.searching = on;
+  return refreshLobby();
+}
+
+$('#lobby-start').onclick = async () => {
+  state.group.searching = true;
+  $('#lobby-start').disabled = true;
+  $('#lobby-start').textContent = 'Searching…';
+  $('#lobby-status').textContent = 'Finding spots for everyone…';
+  try {
+    await roomPost('start');
+    await refreshLobby();
+  } catch (e) {
+    toast(e.message, 4000);
+    await setSearching(false);
+  }
+};
+
+$('#lobby-edit').onclick = () => openMood();
+$('#share-lobby-btn').onclick = () => shareRoom();
+
+function leaveLobby() {
+  roomPost('leave').catch(e => console.error(e));
+  disconnectRoom();
+  state.group.roomCode = null;
+  show('home');
+}
 
 function enterRoom() {
   state.group.markedFinished = false;
@@ -692,7 +828,8 @@ function enterRoom() {
   $('#swipe-controls').hidden = false;
   show('room');
   buildSwipeStack();
-  connectToRoom();
+  // Already connected when coming from the lobby
+  if (!state.group.channel && !state.group.pollInterval) connectToRoom();
 }
 
 function buildSwipeStack() {
@@ -887,7 +1024,7 @@ async function connectToRoom() {
     channelAuthorization: {
       endpoint: '/api/pusher-auth',
       transport: 'ajax',
-      params: { user_name: state.currentUser ? state.currentUser.name : getOrCreateAnonName() },
+      params: { user_name: myName() },
     },
   });
   state.group.pusherClient = pusher;
@@ -900,7 +1037,13 @@ async function connectToRoom() {
     state.group.members = {};
     members.each(m => { state.group.members[m.id] = m.info; });
     renderPresence();
+    refreshLobby(); // catch anything that happened before we were connected
   });
+
+  channel.bind('lobby-updated', refreshLobby);
+  channel.bind('searching', () => setSearching(true));
+  channel.bind('search-failed', () => setSearching(false));
+  channel.bind('started', refreshLobby);
 
   channel.bind('pusher:member_added', (member) => {
     state.group.members[member.id] = member.info;
@@ -1032,6 +1175,7 @@ function showVoteFlash(msg) {
 function startPollingFallback() {
   if (state.group.pollInterval) clearInterval(state.group.pollInterval);
   state.group.pollInterval = setInterval(async () => {
+    if (beforeSwiping()) { refreshLobby(); return; }
     try {
       const r = await fetch(`/api/room/${state.group.roomCode}/state`);
       if (!r.ok) return;
@@ -1192,7 +1336,8 @@ $('#match-reset').onclick = () => {
   renderRecents();
 };
 
-$('#share-room-btn').onclick = async () => {
+$('#share-room-btn').onclick = () => shareRoom();
+async function shareRoom() {
   const url = `${window.location.origin}/?join=${state.group.roomCode}`;
   if (navigator.share) {
     try {
@@ -1202,7 +1347,7 @@ $('#share-room-btn').onclick = async () => {
     await navigator.clipboard.writeText(url);
     toast('Link copied');
   }
-};
+}
 
 function renderRecents() {
   if (state.recents.length === 0) return;
@@ -1210,6 +1355,12 @@ function renderRecents() {
   const list = $('#recents-list');
   list.innerHTML = state.recents.map(r => `<div class="recent-item">${escapeHtml(r.name)} <span>— ${escapeHtml(r.cuisine)}</span></div>`).join('');
 }
+
+$('#mood-back').onclick = () => {
+  if (state.group.answers?.sent) { show('lobby'); refreshLobby(); }
+  else leaveLobby();
+};
+$('#lobby-back').onclick = leaveLobby;
 
 // Overrides the generic `.back-btn` disconnect-and-navigate behavior —
 // leaving the match screen shouldn't drop the live room connection.
