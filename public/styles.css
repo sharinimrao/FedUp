@@ -1095,6 +1095,7 @@ html[data-screen="match"] .match-burst .ghost-btn { background: var(--white); }
 .friend-add-btn { background: var(--espresso); color: var(--white); }
 .friend-add-btn:disabled { background: var(--white); color: var(--gray); cursor: default; }
 
+.guest-login { text-align: center; }
 .lobby-note { color: var(--gray); font-weight: 400; font-size: 14px; }
 .lobby-badge { flex-shrink: 0; padding: 7px 14px; border-radius: var(--r-pill); font-weight: 600; font-size: 14px; color: var(--gray); }
 .lobby-badge.ready { background: var(--electricity); color: var(--espresso); }

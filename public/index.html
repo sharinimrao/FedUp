@@ -310,6 +310,18 @@
     </button>
   </section>
 
+  <section class="screen" id="screen-guest">
+    <button class="back-btn" id="guest-back" data-back="login" aria-label="Back"><svg class="icon icon-md"><use href="#i-back"></use></svg></button>
+    <h2 class="page-title" id="guest-title">You're invited</h2>
+    <p class="page-sub" id="guest-sub"></p>
+    <div class="field">
+      <label for="guest-name">What should friends call you?</label>
+      <input type="text" id="guest-name" placeholder="Your name" maxlength="40" autocomplete="given-name" />
+    </div>
+    <button class="primary-btn" id="guest-join">Join the room</button>
+    <div class="login-switch guest-login">Have an account? <button type="button" class="link-inline" id="guest-login">Log in</button></div>
+  </section>
+
   <section class="screen" id="screen-mood">
     <button class="back-btn" id="mood-back" aria-label="Back"><svg class="icon icon-md"><use href="#i-back"></use></svg></button>
     <h2 class="page-title">What are you in the mood for?</h2>

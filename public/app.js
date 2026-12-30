@@ -632,9 +632,14 @@ $('#room-code-input').oninput = (e) => {
   if (e.target.value.length === 4) $('#join-confirm').click();
 };
 
-$('#join-confirm').onclick = async () => {
+$('#join-confirm').onclick = () => {
   const code = $('#room-code-input').value.trim();
   if (code.length !== 4) { toast('Need a 4-character code'); return; }
+  if (state.currentUser) joinRoom(code);
+  else openGuest(code, 'group-start');
+};
+
+async function joinRoom(code) {
   try {
     const lobby = await roomPost('join', { name: myName() }, code);
     startNewRoom(code);
@@ -648,7 +653,49 @@ $('#join-confirm').onclick = async () => {
   } catch (e) {
     toast(e.message);
   }
-};
+}
+
+/* ---------- Joining without an account ---------- */
+const GUEST_NAME_KEY = 'fedup:guestName';
+const PENDING_ROOM_KEY = 'fedup:pendingRoom'; // survives the Google redirect
+
+async function openGuest(code, back = 'login') {
+  try {
+    const r = await fetch(`/api/room/${code}/state`);
+    if (!r.ok) throw new Error(r.status === 404 ? 'That room has ended or the code is wrong' : 'Could not open that room');
+    const host = (await r.json()).people.find(p => p.isHost);
+    $('#guest-title').textContent = host ? `Join ${host.name.split(' ')[0]}'s room` : "You're invited";
+    $('#guest-sub').textContent = `Room ${code}. No account needed.`;
+    $('#guest-name').value = localStorage.getItem(GUEST_NAME_KEY) || '';
+    $('#guest-back').dataset.back = back;
+    $('#guest-join').onclick = () => {
+      const name = $('#guest-name').value.trim();
+      if (!name) { toast('Add your name so friends know it\'s you'); $('#guest-name').focus(); return; }
+      localStorage.setItem(GUEST_NAME_KEY, name);
+      joinRoom(code);
+    };
+    $('#guest-login').onclick = () => {
+      sessionStorage.setItem(PENDING_ROOM_KEY, code);
+      localStorage.setItem('forknife:onboarded', '1');
+      show('login');
+    };
+    show('guest');
+    return true;
+  } catch (e) {
+    toast(e.message, 3500);
+    return false;
+  }
+}
+$('#guest-name').onkeydown = (e) => { if (e.key === 'Enter') $('#guest-join').click(); };
+
+// After login: home, then on into the room they were invited to, if any
+function enterApp() {
+  show('home');
+  buildProfileScreen();
+  const code = sessionStorage.getItem(PENDING_ROOM_KEY);
+  sessionStorage.removeItem(PENDING_ROOM_KEY);
+  if (code) joinRoom(code);
+}
 
 $('#create-confirm').onclick = async () => {
   const loc = $('#group-location').value.trim();
@@ -685,7 +732,9 @@ $('#create-confirm').onclick = async () => {
 };
 
 /* ---------- Group: mood step and lobby ---------- */
-function myName() { return state.currentUser ? state.currentUser.name : getOrCreateAnonName(); }
+function myName() {
+  return state.currentUser ? state.currentUser.name : localStorage.getItem(GUEST_NAME_KEY) || getOrCreateAnonName();
+}
 
 async function roomPost(action, body = {}, code = state.group.roomCode) {
   const r = await fetch(`/api/room/${code}/${action}`, {
@@ -862,11 +911,21 @@ $('#lobby-start').onclick = async () => {
 $('#lobby-edit').onclick = () => openMood();
 $('#share-lobby-btn').onclick = () => shareRoom();
 
+function exitRoom() {
+  disconnectRoom();
+  state.lastMatch = null;
+  Object.assign(state.group, {
+    roomCode: null, candidates: [], swipeIndex: 0, myVotes: {}, matchedSpots: [], markedFinished: false, sessionEndedShown: false,
+  });
+  // Drop ?room= so a refresh doesn't reopen the invite
+  window.history.replaceState({}, '', window.location.pathname);
+  show('home');
+  renderRecents();
+}
+
 function leaveLobby() {
   roomPost('leave').catch(e => console.error(e));
-  disconnectRoom();
-  state.group.roomCode = null;
-  show('home');
+  exitRoom();
 }
 
 function enterRoom() {
@@ -1308,19 +1367,7 @@ function showSessionEnd(matchIds) {
   show('session-end');
 }
 
-$('#se-restart').onclick = () => {
-  disconnectRoom();
-  state.lastMatch = null;
-  state.group.roomCode = null;
-  state.group.candidates = [];
-  state.group.swipeIndex = 0;
-  state.group.myVotes = {};
-  state.group.matchedSpots = [];
-  state.group.markedFinished = false;
-  state.group.sessionEndedShown = false;
-  show('home');
-  renderRecents();
-};
+$('#se-restart').onclick = exitRoom;
 
 function showMatch(spot) {
   state.lastMatch = spot;
@@ -1369,23 +1416,11 @@ $('#match-keep-swiping').onclick = () => {
   show('room');
 };
 
-$('#match-reset').onclick = () => {
-  disconnectRoom();
-  state.lastMatch = null;
-  state.group.roomCode = null;
-  state.group.candidates = [];
-  state.group.swipeIndex = 0;
-  state.group.myVotes = {};
-  state.group.matchedSpots = [];
-  state.group.markedFinished = false;
-  state.group.sessionEndedShown = false;
-  show('home');
-  renderRecents();
-};
+$('#match-reset').onclick = exitRoom;
 
 $('#share-room-btn').onclick = () => shareRoom();
 async function shareRoom() {
-  const url = `${window.location.origin}/?join=${state.group.roomCode}`;
+  const url = `${window.location.origin}/?room=${state.group.roomCode}`;
   if (navigator.share) {
     try {
       await navigator.share({ title: 'Fed Up', text: `Help us decide where to eat. Room code: ${state.group.roomCode}`, url });
@@ -1472,8 +1507,7 @@ $('#login-submit').onclick = async () => {
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || 'Something went wrong');
     await hydrateCurrentUser();
-    show('home');
-    buildProfileScreen();
+    enterApp();
     renderRecents();
   } catch (e) {
     show('login');
@@ -1908,18 +1942,22 @@ $('#settings-delete-account-btn').onclick = async () => {
 /* ---------- Init ---------- */
 async function init() {
   const urlParams = new URLSearchParams(window.location.search);
-  const joinCode = urlParams.get('join');
+  // ?join= is the older form of the invite link
+  const joinCode = (urlParams.get('room') || urlParams.get('join') || '').trim().toUpperCase();
   const authError = urlParams.get('authError');
   const justAuthed = urlParams.get('authed') === 'google';
   if (authError) toast('Google sign-in did not go through — try again or use email.');
 
-  if (joinCode) {
-    await hydrateCurrentUser();
-    show('group-start');
-    $('#room-code-input').value = joinCode.toUpperCase().slice(0, 4);
-    if ($('#room-code-input').value.length === 4) $('#join-confirm').click();
+  if (/^[A-Z0-9]{4}$/.test(joinCode)) {
+    const loggedIn = await hydrateCurrentUser();
     renderRecents();
-    return;
+    if (loggedIn) {
+      enterApp();
+      joinRoom(joinCode);
+      return;
+    }
+    if (await openGuest(joinCode)) return;
+    // Bad or expired invite: carry on as a normal visit
   }
 
   if (!localStorage.getItem('forknife:onboarded')) {
@@ -1932,14 +1970,14 @@ async function init() {
     $('#auth-loading-title').textContent = 'Setting your table…';
     show('auth-loading');
     const ok = await hydrateCurrentUser();
-    if (ok) { show('home'); buildProfileScreen(); }
+    if (ok) enterApp();
     else { show('login'); toast('Sign-in did not complete — try again.'); }
     renderRecents();
     return;
   }
 
   const ok = await hydrateCurrentUser();
-  if (ok) { show('home'); buildProfileScreen(); }
+  if (ok) enterApp();
   else { show('login'); }
   renderRecents();
 }
