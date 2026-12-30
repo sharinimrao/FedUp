@@ -2,9 +2,9 @@ const CUISINES = ['Pizza','Burgers','Mexican','Chinese','Thai','Japanese','Itali
 const PRICES = ['$','$$','$$$','$$$$'];
 function icon(name, sizeClass = 'icon-md') { return `<svg class="icon ${sizeClass}"><use href="#i-${name}"></use></svg>`; }
 const QUICKPICKS = [
-  { label: 'Coffee', icon: icon('coffee', 'icon-sm'), cuisine: 'Coffee', variant: 'red' },
-  { label: 'Drinks', icon: icon('cocktail', 'icon-sm'), cuisine: 'Bars', variant: 'orange' },
-  { label: 'Sweet', icon: icon('cupcake', 'icon-sm'), cuisine: 'Dessert', variant: 'orange' },
+  { label: 'Coffee', icon: icon('coffee', 'icon-sm'), cuisine: 'Coffee' },
+  { label: 'Drinks', icon: icon('cocktail', 'icon-sm'), cuisine: 'Bars' },
+  { label: 'Sweet', icon: icon('cupcake', 'icon-sm'), cuisine: 'Dessert' },
 ];
 const DIETARY_OPTIONS = ['Gluten-Free', 'Vegetarian'];
 function foodIcon(sizeClass = 'icon-md') { return icon('ramen', sizeClass); }
@@ -68,6 +68,8 @@ function wireQuickSaveButtons(root, spot) {
 }
 
 const TOPBAR_SCREENS = new Set(['home', 'room', 'match']);
+// Sub-pages reached from Profile keep the Profile tab lit.
+const NAV_TAB_FOR = { wishlist: 'profile', friends: 'profile', settings: 'profile' };
 const BOTTOM_NAV_SCREENS = new Set(['home', 'saved', 'wishlist', 'friends', 'profile', 'settings']);
 
 let PUSHER_CONFIG = null;
@@ -149,11 +151,14 @@ function $$(sel) { return document.querySelectorAll(sel); }
 function show(screenId) {
   $$('.screen').forEach(s => s.classList.remove('active'));
   $(`#screen-${screenId}`).classList.add('active');
+  // The match screen paints the whole page Electricity (see styles.css).
+  document.documentElement.dataset.screen = screenId;
+  $('meta[name="theme-color"]').content = screenId === 'match' ? '#FFBB33' : '#FFFFFF';
   $('#topbar').hidden = !TOPBAR_SCREENS.has(screenId);
   const showNav = BOTTOM_NAV_SCREENS.has(screenId);
   $('#bottom-nav').hidden = !showNav;
   document.body.classList.toggle('has-bottom-nav', showNav);
-  $$('#bottom-nav button').forEach(b => b.classList.toggle('active', b.dataset.nav === screenId));
+  $$('#bottom-nav button').forEach(b => b.classList.toggle('active', b.dataset.nav === (NAV_TAB_FOR[screenId] || screenId)));
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
@@ -198,7 +203,7 @@ function renderQuickpicks(containerId, selectedSet, onToggle) {
   c.innerHTML = '';
   QUICKPICKS.forEach(qp => {
     const b = document.createElement('button');
-    b.className = 'quickpick-chip' + (qp.variant === 'red' ? ' red' : '') + (selectedSet.has(qp.cuisine) ? ' selected' : '');
+    b.className = 'quickpick-chip' + (selectedSet.has(qp.cuisine) ? ' selected' : '');
     b.type = 'button';
     b.innerHTML = `${qp.icon} ${qp.label}`;
     b.onclick = () => onToggle(qp.cuisine);
@@ -287,11 +292,18 @@ function buildGroupSetupScreen() {
   wirePreferencesSearch('#group-preferences-search', '#group-cuisines');
 }
 
+function paintSlider(el) {
+  el.style.setProperty('--fill', `${((el.value - el.min) / (el.max - el.min)) * 100}%`);
+}
+$$('input[type="range"]').forEach(paintSlider);
+
 $('#solo-distance').oninput = (e) => {
+  paintSlider(e.target);
   state.solo.distance = parseInt(e.target.value);
   $('#solo-dist-out').textContent = `${state.solo.distance} mi`;
 };
 $('#group-distance').oninput = (e) => {
+  paintSlider(e.target);
   state.group.distance = parseInt(e.target.value);
   $('#group-dist-out').textContent = `${state.group.distance} mi`;
 };
@@ -487,7 +499,7 @@ function renderResults() {
 function starString(rating) {
   const full = Math.floor(rating);
   const half = rating - full >= 0.5;
-  return '★'.repeat(full) + (half ? '⯨' : '') + '☆'.repeat(5 - full - (half ? 1 : 0));
+  return '★'.repeat(full) + (half ? '<span class="star-half">☆</span>' : '') + '☆'.repeat(5 - full - (half ? 1 : 0));
 }
 
 function escapeHtml(s) {
@@ -523,7 +535,7 @@ function showDetail(spot) {
       <p>${escapeHtml(spot.why || '—')}</p>
     </div>
     ${spot.address ? `<div class="detail-section"><h4>Address</h4><p>${escapeHtml(spot.address)}</p></div>` : ''}
-    ${spot.openNow !== undefined ? `<div class="detail-section"><h4>Status</h4><p>${spot.openNow ? '<span style="color:var(--teal)">Open now</span>' : '<span style="color:var(--red)">Closed</span>'}</p></div>` : ''}
+    ${spot.openNow !== undefined ? `<div class="detail-section"><h4>Status</h4><p>${spot.openNow ? '<span class="status-open">Open now</span>' : 'Closed'}</p></div>` : ''}
     <div class="detail-action-row">
       <button class="primary-btn" id="detail-directions">Directions</button>
       ${spot.phone ? `<button class="ghost-btn" id="detail-call">Call</button>` : `<button class="ghost-btn" id="detail-website">Website</button>`}
@@ -632,6 +644,8 @@ function buildSwipeStack() {
   const area = $('#swipe-area');
   area.innerHTML = '';
   const remaining = state.group.candidates.slice(state.group.swipeIndex);
+  $('#rs-progress').textContent = `${state.group.swipeIndex}/${state.group.candidates.length}`;
+  renderSwipeProgress();
   if (remaining.length === 0) {
     area.innerHTML = '<div class="swipe-loading">You\'ve swiped them all. Waiting on the others…</div>';
     $('#swipe-controls').hidden = true;
@@ -650,18 +664,16 @@ function buildSwipeStack() {
     const card = createSwipeCard(spot, reverseIdx);
     area.appendChild(card);
   });
-  $('#rs-progress').textContent = `${state.group.swipeIndex}/${state.group.candidates.length}`;
-  renderSwipeDots();
 }
 
-function renderSwipeDots() {
-  const dots = $('#swipe-dots');
+function renderSwipeProgress() {
+  const bar = $('#swipe-progress');
   const total = state.group.candidates.length;
-  if (!total) { dots.hidden = true; return; }
-  dots.hidden = false;
-  const count = Math.min(total, 5);
-  const current = state.group.swipeIndex % count;
-  dots.innerHTML = Array.from({ length: count }, (_, i) => `<span class="${i === current ? 'active' : ''}"></span>`).join('');
+  bar.hidden = !total;
+  if (!total) return;
+  bar.setAttribute('aria-valuemax', total);
+  bar.setAttribute('aria-valuenow', state.group.swipeIndex);
+  bar.firstElementChild.style.width = `${(state.group.swipeIndex / total) * 100}%`;
 }
 
 async function postFinish() {
@@ -689,12 +701,11 @@ async function postFinish() {
 function createSwipeCard(spot, stackPos) {
   const card = document.createElement('div');
   card.className = 'swipe-card' + (stackPos === 1 ? ' stacked-1' : stackPos === 2 ? ' stacked-2' : '');
-  const curatedLabel = state.group.roomCode ? '-Curated for the Group-' : '-Curated for You-';
+  const curatedLabel = state.group.roomCode ? 'Curated for the Group' : 'Curated for You';
   const dietaryTag = getDietaryPrefs().values().next().value;
   const friend = spot.sourceFriend;
   card.innerHTML = `
     <div class="sc-curated">${curatedLabel}</div>
-    <hr class="sc-divider" />
     <div class="sc-name">${escapeHtml(spot.name)}</div>
     <div class="sc-meta">
       <span>${escapeHtml(spot.neighborhood || '')}</span>
@@ -703,7 +714,7 @@ function createSwipeCard(spot, stackPos) {
     <div class="sc-vibe">${escapeHtml(spot.vibe || spot.why || '')}</div>
     <div class="sc-tags">
       <span class="sc-tag">${escapeHtml(spot.priceLevel || '$$')}</span>
-      ${dietaryTag ? `<span class="sc-tag dietary">${escapeHtml(dietaryTag)}</span>` : ''}
+      ${dietaryTag ? `<span class="sc-tag">${escapeHtml(dietaryTag)}</span>` : ''}
     </div>
     ${friend ? `<div class="sc-via">Via ${escapeHtml(friend.name.split(' ')[0])}'s List</div>` : ''}
     <div class="sc-image">${placePhotoUrl(spot) ? `<img class="place-photo" src="${placePhotoUrl(spot)}" alt="${escapeHtml(spot.name)}" loading="lazy" />` : `${foodIcon('icon-xl')}<span class="sc-image-caption">Insert Image</span>`}</div>
@@ -1091,7 +1102,7 @@ function showMatch(spot) {
   } else {
     votesEl.hidden = true;
   }
-  $('#match-room-code').textContent = state.group.roomCode ? `ROOM ${state.group.roomCode} ~` : '';
+  $('#match-room-code').innerHTML = state.group.roomCode ? `Room <span>${escapeHtml(state.group.roomCode)}</span>` : '';
   $('#match-directions').onclick = () => {
     const q = encodeURIComponent(`${spot.name} ${spot.address || state.group.location}`);
     window.open(`https://www.google.com/maps/search/?api=1&query=${q}`, '_blank');
@@ -1142,7 +1153,7 @@ function renderRecents() {
   if (state.recents.length === 0) return;
   $('#recents-section').hidden = false;
   const list = $('#recents-list');
-  list.innerHTML = state.recents.map(r => `<div style="font-family:var(--display);font-weight:600;font-size:16px;color:var(--ink-soft);margin-bottom:4px;">${escapeHtml(r.name)} <span style="color:var(--ink-fade);font-size:13px;">— ${escapeHtml(r.cuisine)}</span></div>`).join('');
+  list.innerHTML = state.recents.map(r => `<div class="recent-item">${escapeHtml(r.name)} <span>— ${escapeHtml(r.cuisine)}</span></div>`).join('');
 }
 
 // Overrides the generic `.back-btn` disconnect-and-navigate behavior —

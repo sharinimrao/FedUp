@@ -87,9 +87,9 @@ Visit `http://localhost:3000`.
 fedup/
 ├── public/
 │   ├── index.html      # All screens, single-page
-│   ├── styles.css      # Fed Up design system (navy-stroke/color-block)
+│   ├── styles.css      # Fed Up design system (Mandarin/Electricity/Espresso)
 │   ├── app.js          # State, screens, swipe gestures, Pusher subscription
-│   └── assets/         # Logo + mascot art exported from Figma
+│   └── assets/         # Spaghetti art (the "d" in the logo) + original logo exports
 ├── api/
 │   ├── restaurants.js  # POST: Places search + Claude curation
 │   ├── room.js         # POST: create room
