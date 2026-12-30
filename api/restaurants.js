@@ -15,14 +15,29 @@ function priceToSymbol(level) {
   return ['$', '$', '$$', '$$$', '$$$$'][level] || '$$';
 }
 
+// Google refused or couldn't be reached, which is not the same as no results.
+// The real reason goes to the logs; people see the message.
+function searchDown(where, reason) {
+  console.error(`Google ${where} failed:`, reason);
+  return Object.assign(new Error('Restaurant search is down right now. Try again in a few minutes.'), { statusCode: 503, searchDown: true });
+}
+
 export async function geocode(query) {
   if (/^-?\d+\.?\d*,-?\d+\.?\d*$/.test(query)) {
     const [lat, lng] = query.split(',').map(Number);
     return { lat, lng, formatted: query };
   }
+  if (!GOOGLE_KEY) throw searchDown('Geocoding', 'GOOGLE_PLACES_API_KEY is not set');
   const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(query)}&key=${GOOGLE_KEY}`;
-  const r = await fetch(url);
-  const data = await r.json();
+  let data;
+  try {
+    data = await (await fetch(url)).json();
+  } catch (e) {
+    throw searchDown('Geocoding', e.message);
+  }
+  if (!['OK', 'ZERO_RESULTS', 'INVALID_REQUEST'].includes(data.status)) {
+    throw searchDown('Geocoding', `${data.status} ${data.error_message || ''}`);
+  }
   if (!data.results || data.results.length === 0) throw new Error('Could not find that location');
   const top = data.results[0];
   return { lat: top.geometry.location.lat, lng: top.geometry.location.lng, formatted: top.formatted_address };
@@ -41,7 +56,7 @@ async function searchPlaces({ lat, lng, radiusMeters, query, minPrice, maxPrice 
     const levels = ['PRICE_LEVEL_FREE','PRICE_LEVEL_INEXPENSIVE','PRICE_LEVEL_MODERATE','PRICE_LEVEL_EXPENSIVE','PRICE_LEVEL_VERY_EXPENSIVE'];
     for (let i = minPrice; i <= maxPrice; i++) body.priceLevels.push(levels[i]);
   }
-  const r = await fetch(url, {
+  const request = {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -49,14 +64,25 @@ async function searchPlaces({ lat, lng, radiusMeters, query, minPrice, maxPrice 
       'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.priceLevel,places.rating,places.userRatingCount,places.types,places.location,places.currentOpeningHours,places.utcOffsetMinutes,places.nationalPhoneNumber,places.websiteUri,places.editorialSummary,places.photos',
     },
     body: JSON.stringify(body),
-  });
-  if (!r.ok) {
-    const errText = await r.text();
-    console.error('Places API error:', errText);
-    return [];
+  };
+  let r, text;
+  try {
+    r = await fetch(url, request);
+    text = await r.text();
+  } catch (e) {
+    throw searchDown('Places', e.message);
   }
-  const data = await r.json();
-  return data.places || [];
+  if (!r.ok) throw searchDown('Places', `${r.status} ${text}`);
+  return JSON.parse(text).places || [];
+}
+
+// One failed search is fine if the others found something
+function tolerantSearch() {
+  const failures = [];
+  return {
+    search: (query) => searchPlaces(query).catch(e => { failures.push(e); return []; }),
+    check: (found) => { if (!found && failures.length) throw failures[0]; },
+  };
 }
 
 function distanceMiles(lat1, lng1, lat2, lng2) {
@@ -241,15 +267,16 @@ export function buildGroupQueries(answers) {
 // One candidate list for a whole room. Takes the best place from each craving
 // in turn, so one highly rated cuisine can't fill the entire stack.
 export async function searchForGroup(req, { coords, price, distance, answers, count = 10, excludeIds = [], minimum = 1 }) {
-  if (!GOOGLE_KEY) throw new Error('Server missing GOOGLE_PLACES_API_KEY');
+  if (!GOOGLE_KEY) throw searchDown('Places', 'GOOGLE_PLACES_API_KEY is not set');
   const { cravings, queries, fallback } = buildGroupQueries(answers);
   const priceRange = PRICE_MAP[price] || PRICE_MAP['$$'];
   const personalization = await fetchPersonalizationSignals(req);
   const params = { cuisines: cravings, price };
 
   const picked = new Map();
+  const { search, check } = tolerantSearch();
   const run = async (terms, miles) => {
-    const lists = await Promise.all(terms.map(query => searchPlaces({
+    const lists = await Promise.all(terms.map(query => search({
       lat: coords.lat, lng: coords.lng, radiusMeters: Math.min(50000, miles * 1609),
       query, minPrice: priceRange.min, maxPrice: priceRange.max,
     })));
@@ -263,6 +290,7 @@ export async function searchForGroup(req, { coords, price, distance, answers, co
         if (list.length && picked.size < count) { const p = list.shift(); picked.set(p.id, p); }
       }
     }
+    check(picked.size);
   };
 
   // If cravings don't turn up enough, relax them, then the distance. Dietary
@@ -324,9 +352,7 @@ export default async function handler(req, res) {
 
   try {
     const params = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
-    if (!GOOGLE_KEY) {
-      return res.status(500).json({ error: 'Server missing GOOGLE_PLACES_API_KEY' });
-    }
+    if (!GOOGLE_KEY) throw searchDown('Places', 'GOOGLE_PLACES_API_KEY is not set');
 
     const geo = params.coords
       ? { lat: parseFloat(params.coords.split(',')[0]), lng: parseFloat(params.coords.split(',')[1]), formatted: params.location }
@@ -358,10 +384,11 @@ export default async function handler(req, res) {
     const personalization = await fetchPersonalizationSignals(req);
 
     const allPlaces = [];
+    const { search, check } = tolerantSearch();
     const seen = new Set();
     const excludeIds = new Set(params.excludeIds || []);
     for (const q of searchQueries) {
-      const places = await searchPlaces({
+      const places = await search({
         lat: geo.lat,
         lng: geo.lng,
         radiusMeters,
@@ -382,6 +409,8 @@ export default async function handler(req, res) {
       }
     }
 
+    check(allPlaces.length);
+
     const placesWithDist = allPlaces.map(p => ({
       ...p,
       _distance: p.location ? distanceMiles(geo.lat, geo.lng, p.location.latitude, p.location.longitude) : 999,
@@ -396,6 +425,6 @@ export default async function handler(req, res) {
     return res.status(200).json({ restaurants, location: geo.formatted });
   } catch (e) {
     console.error('Handler error:', e);
-    return res.status(500).json({ error: e.message || 'Server error' });
+    return res.status(e.statusCode || 500).json({ error: e.message || 'Server error' });
   }
 }

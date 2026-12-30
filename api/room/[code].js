@@ -59,6 +59,7 @@ async function handleRoom(req, res) {
     } catch (e) {
       console.error('Room update error:', e);
       await publish(channel, 'search-failed', {});
+      if (e.searchDown) return res.status(503).json({ error: e.message });
       return res.status(500).json({ error: 'Something went wrong. Try again.' });
     } finally {
       await unlockRoom(code);

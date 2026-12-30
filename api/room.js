@@ -50,6 +50,6 @@ export default async function handler(req, res) {
     return res.status(200).json({ code });
   } catch (e) {
     console.error('Room create error:', e);
-    return res.status(500).json({ error: e.message });
+    return res.status(e.statusCode || 500).json({ error: e.message });
   }
 }
