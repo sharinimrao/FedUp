@@ -358,7 +358,7 @@
     <p class="page-sub" id="lobby-status" aria-live="polite"></p>
     <div id="lobby-people"></div>
     <button class="text-btn" id="lobby-edit">Change my answers</button>
-    <button class="primary-btn" id="lobby-start" hidden>Find our spots</button>
+    <button class="primary-btn" id="lobby-start" hidden>Start swiping</button>
   </section>
 
   <section class="screen" id="screen-room">
@@ -573,6 +573,15 @@
     <p class="modal-fine" id="matches-empty">No matches yet — keep swiping! Everyone in the room needs to swipe right on the same place.</p>
     <div id="matches-list"></div>
     <button class="primary-btn small" id="close-matches">Back to swiping</button>
+  </div>
+</dialog>
+
+<dialog id="start-modal">
+  <div class="modal-content">
+    <h3>Start without them?</h3>
+    <p id="start-modal-text"></p>
+    <button class="primary-btn" id="start-anyway">Start without them</button>
+    <button class="ghost-btn" id="start-wait">Keep waiting</button>
   </div>
 </dialog>
 

@@ -818,6 +818,7 @@ function openLobby(lobby) {
 
 function renderLobby({ people, isHost }) {
   const waiting = people.filter(p => !p.ready).length;
+  state.group.notReady = people.filter(p => !p.ready).map(p => p.name.split(' ')[0]);
   const { searching } = state.group;
   $('#lobby-people').innerHTML = people.map(p => {
     const note = [p.isYou && 'you', p.isHost && 'host'].filter(Boolean).join(', ');
@@ -830,7 +831,7 @@ function renderLobby({ people, isHost }) {
   }).join('');
   let status;
   if (searching) status = 'Finding spots for everyone…';
-  else if (people.length < 2) status = 'Share the code so your friends can join.';
+  else if (people.length < 2) status = isHost ? 'Share the code. You can start once a friend joins.' : 'Waiting for friends to join.';
   else if (waiting) status = `Waiting on ${waiting} ${waiting === 1 ? 'person' : 'people'}.`;
   else status = isHost ? "Everyone's ready." : "Everyone's ready. Waiting for the host to start.";
   $('#lobby-status').textContent = status;
@@ -838,7 +839,8 @@ function renderLobby({ people, isHost }) {
   const start = $('#lobby-start');
   start.hidden = !isHost;
   start.disabled = searching || people.length < 2;
-  start.textContent = searching ? 'Searching…' : waiting && people.length > 1 ? 'Start without them' : 'Find our spots';
+  start.textContent = searching ? 'Searching…' : 'Start swiping';
+  if (!waiting && $('#start-modal').open) $('#start-modal').close(); // the last person just answered
 }
 
 // Pulls the room from the server and updates whichever screen is showing. Runs
@@ -873,7 +875,9 @@ async function loadStack() {
   loadingStack = true;
   try {
     const code = state.group.roomCode;
-    const r = await fetch(`/api/room/${code}?voterId=${encodeURIComponent(state.group.voterId)}`);
+    // Anyone the host started without was dropped; being here puts them back
+    await roomPost('join', { name: myName() }, code);
+    const r = await fetch(`/api/room/${code}`);
     if (!r.ok) throw new Error('Could not load the spots');
     const room = await r.json();
     if (code !== state.group.roomCode) return;
@@ -894,7 +898,17 @@ function setSearching(on) {
   return refreshRoom();
 }
 
-$('#lobby-start').onclick = async () => {
+$('#lobby-start').onclick = () => {
+  const names = state.group.notReady;
+  if (!names.length) { startSwiping(); return; }
+  const who = names.length > 2 ? `${names.length} people haven't` : names.length === 2 ? `${names.join(' and ')} haven't` : `${names[0]} hasn't`;
+  $('#start-modal-text').textContent = `${who} said what they're in the mood for yet. The search won't include their cravings or dietary needs.`;
+  $('#start-modal').showModal();
+};
+$('#start-wait').onclick = () => $('#start-modal').close();
+$('#start-anyway').onclick = () => { $('#start-modal').close(); startSwiping(); };
+
+async function startSwiping() {
   state.group.searching = true;
   $('#lobby-start').disabled = true;
   $('#lobby-start').textContent = 'Searching…';
@@ -906,7 +920,7 @@ $('#lobby-start').onclick = async () => {
     toast(e.message, 4000);
     await setSearching(false);
   }
-};
+}
 
 $('#lobby-edit').onclick = () => openMood();
 $('#share-lobby-btn').onclick = () => shareRoom();

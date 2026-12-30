@@ -1204,6 +1204,7 @@ dialog::backdrop { background: rgba(34, 22, 15, 0.5); }
 .modal-content p { margin-bottom: 12px; font-size: 15px; }
 .modal-content .modal-fine, .modal-fine { font-size: 14px; color: var(--gray); }
 .modal-content .primary-btn { width: 100%; margin-top: 1rem; }
+.modal-content .ghost-btn { margin-top: 10px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }

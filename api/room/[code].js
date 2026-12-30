@@ -92,6 +92,7 @@ export default async function handler(req, res) {
     }
     const people = (await kv.hgetall(peopleKey)) || {};
     const answers = Object.values(people).filter(p => p.ready);
+    if (Object.keys(people).length < 2) return res.status(400).json({ error: 'Wait for at least one friend to join' });
     if (!answers.length) return res.status(400).json({ error: 'Nobody has answered yet' });
 
     // A double tap must not run (and pay for) the search twice
@@ -106,6 +107,10 @@ export default async function handler(req, res) {
         await publish(channel, 'search-failed', {});
         return res.status(422).json({ error: 'Nothing matched nearby. Try different cravings, or a new room with a bigger distance.' });
       }
+      // Started without them: drop people who never answered, so the room
+      // doesn't wait on them to finish. Opening the stack adds them back.
+      const missing = Object.keys(people).filter(id => !people[id].ready);
+      if (missing.length) await kv.hdel(peopleKey, ...missing);
       room.candidates = restaurants;
       room.widenedTo = widenedTo;
       await kv.set(key, room, { ex: ROOM_TTL });
