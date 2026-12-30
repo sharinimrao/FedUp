@@ -87,3 +87,19 @@ export async function requireAuth(req, res) {
   }
   return user;
 }
+
+// Signed-in user's photo for room headers. Best effort: guests have none, and
+// a lookup failure should never stop someone joining a room.
+export async function getSessionAvatar(req) {
+  try {
+    if (!process.env.POSTGRES_URL) return null;
+    const user = await getSessionUser(req);
+    if (!user) return null;
+    const { rows } = await sql`SELECT avatar_url FROM users WHERE id = ${user.id}`;
+    const url = rows[0]?.avatar_url || '';
+    return /^(data:image\/|https:\/\/)/.test(url) && url.length < 100000 ? url : null;
+  } catch (e) {
+    console.error('Avatar lookup skipped:', e);
+    return null;
+  }
+}

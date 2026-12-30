@@ -1,5 +1,6 @@
 import { kv } from './_kv.js';
 import { geocode } from './restaurants.js';
+import { getSessionAvatar } from './_auth.js';
 
 function genCode() {
   const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -38,18 +39,22 @@ export default async function handler(req, res) {
       distance: Math.min(25, Math.max(1, Number(body.distance) || 5)),
       hostVoterId,
       candidates: null, // filled in when the host starts, from everyone's answers
-      participants: 1,
-      votes: {},
       createdAt: Date.now(),
     };
 
     await kv.set(`room:${code}`, room, { ex: 3600 });
 
     // Who's in the room, one hash field per person (see room/[code].js)
+    const pid = Math.random().toString(36).slice(2, 10); // public id, safe to share with the room
     await kv.hset(`room:${code}:people`, {
-      [hostVoterId]: { name: String(hostName || 'Host').slice(0, 40), joinedAt: Date.now(), ready: false },
+      [hostVoterId]: { pid, name: String(hostName || 'Host').slice(0, 40), joinedAt: Date.now(), ready: false },
     });
     await kv.expire(`room:${code}:people`, 3600);
+    const avatar = await getSessionAvatar(req);
+    if (avatar) {
+      await kv.hset(`room:${code}:avatars`, { [pid]: avatar });
+      await kv.expire(`room:${code}:avatars`, 3600);
+    }
 
     return res.status(200).json({ code });
   } catch (e) {

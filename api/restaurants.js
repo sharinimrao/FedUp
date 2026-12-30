@@ -46,7 +46,7 @@ async function searchPlaces({ lat, lng, radiusMeters, query, minPrice, maxPrice 
     headers: {
       'Content-Type': 'application/json',
       'X-Goog-Api-Key': GOOGLE_KEY,
-      'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.priceLevel,places.rating,places.userRatingCount,places.types,places.location,places.currentOpeningHours,places.nationalPhoneNumber,places.websiteUri,places.editorialSummary,places.photos',
+      'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.priceLevel,places.rating,places.userRatingCount,places.types,places.location,places.currentOpeningHours,places.utcOffsetMinutes,places.nationalPhoneNumber,places.websiteUri,places.editorialSummary,places.photos',
     },
     body: JSON.stringify(body),
   });
@@ -132,6 +132,9 @@ function formatRestaurant(p, params, personalization) {
     phone: p.nationalPhoneNumber,
     website: p.websiteUri,
     openNow: p.currentOpeningHours?.openNow,
+    closesAt: p.currentOpeningHours?.nextCloseTime,
+    opensAt: p.currentOpeningHours?.nextOpenTime,
+    utcOffsetMinutes: p.utcOffsetMinutes,
     location: p.location,
     photoRef: p.photos && p.photos.length > 0 ? p.photos[0].name : null,
     vibe: generateVibe(p, cuisine),

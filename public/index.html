@@ -105,6 +105,14 @@
   <path d="M21 10L7 24l14 14M8 24h33" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
 </symbol>
 
+<symbol id="i-undo" viewBox="0 0 48 48">
+  <path d="M17 8L7 18l10 10M8 18h20a11.5 11.5 0 0 1 0 23H15" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+</symbol>
+
+<symbol id="i-check" viewBox="0 0 48 48">
+  <path d="M10 25l10 10 19-21" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</symbol>
+
 <symbol id="i-arrow" viewBox="0 0 48 48">
   <path d="M27 10l14 14-14 14M40 24H7" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
 </symbol>
@@ -352,26 +360,29 @@
       </button>
     </div>
 
-    <div class="room-stats">
-      <div class="rs-item"><div class="rs-num" id="rs-people">1</div><div class="rs-lbl">here</div></div>
-      <div class="rs-item"><div class="rs-num" id="rs-progress">0/0</div><div class="rs-lbl">swiped</div></div>
-      <button class="rs-item rs-item-btn" id="rs-matches-btn" type="button"><div class="rs-num" id="rs-matches">0</div><div class="rs-lbl">matches</div></button>
+    <div class="room-bar">
+      <div class="room-friends" id="room-friends" role="list" aria-label="Friends in this room"></div>
+      <button class="matches-btn" id="rs-matches-btn" type="button"><span id="rs-matches">0</span> <span id="rs-matches-label">matches</span></button>
     </div>
 
-    <div class="presence-row" id="presence-row" hidden></div>
-
-    <div class="swipe-progress" id="swipe-progress" role="progressbar" aria-label="Places swiped" aria-valuemin="0" hidden><span></span></div>
+    <div class="progress-row">
+      <div class="swipe-progress" id="swipe-progress" role="progressbar" aria-label="Places swiped" aria-valuemin="0" hidden><span></span></div>
+      <span class="progress-count" id="rs-progress">0/0</span>
+    </div>
 
     <div class="swipe-area" id="swipe-area">
       <div class="swipe-loading">Fed Upping…</div>
     </div>
 
     <div class="swipe-controls" id="swipe-controls" hidden>
-      <button class="swipe-btn no" id="swipe-no" aria-label="No">
-        <svg class="icon icon-xl"><use href="#i-x"></use></svg>
+      <button class="undo-btn" id="swipe-undo" aria-label="Undo last swipe" disabled>
+        <svg class="icon icon-md"><use href="#i-undo"></use></svg>
       </button>
-      <button class="swipe-btn yes" id="swipe-yes" aria-label="Yes">
-        <svg class="icon icon-xl"><use href="#i-heart"></use></svg>
+      <button class="swipe-btn no" id="swipe-no" aria-label="Pass">
+        <svg class="icon"><use href="#i-x"></use></svg>
+      </button>
+      <button class="swipe-btn yes" id="swipe-yes" aria-label="Like">
+        <svg class="icon"><use href="#i-heart"></use></svg>
       </button>
     </div>
   </section>

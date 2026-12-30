@@ -133,8 +133,9 @@ const state = {
     voterId: getOrCreateVoterId(),
     pusherClient: null,
     channel: null,
-    members: {},
-    swipedMembers: new Set(),
+    avatars: {}, // public id -> photo, for this room
+    lastSwipe: null, // { spotId, vote }, what Undo takes back
+    seenMatches: new Set(), // so "Next Match" doesn't reopen the same one
     pollInterval: null,
     tallyBySpot: {},
   },
@@ -522,6 +523,41 @@ function starString(rating) {
   return '★'.repeat(full) + (half ? '<span class="star-half">☆</span>' : '') + '☆'.repeat(5 - full - (half ? 1 : 0));
 }
 
+// Straight-line distance, padded for real streets, at about 3 mph
+const WALKABLE_MILES = 1;
+function distanceText(spot) {
+  if (typeof spot.distance !== 'number') return '';
+  if (spot.distance > WALKABLE_MILES) return `${spot.distance} mi`;
+  return `~${Math.max(1, Math.round(spot.distance * 25))} min walk`;
+}
+
+// Worked out when shown, not when searched, because a room can stay open past
+// closing time. Times are in the restaurant's own time zone.
+function hoursInfo(spot) {
+  if (typeof spot.openNow !== 'boolean') return null;
+  const now = Date.now();
+  const at = (iso) => {
+    const shifted = typeof spot.utcOffsetMinutes === 'number';
+    const day = (ms) => new Date(ms + (shifted ? spot.utcOffsetMinutes * 60000 : 0));
+    const opts = shifted ? { timeZone: 'UTC' } : {};
+    const when = day(Date.parse(iso));
+    const time = when.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', ...opts }).replace(':00', '');
+    const weekday = (d) => d.toLocaleDateString('en-US', { weekday: 'short', ...opts });
+    return { time, dayName: weekday(when), sameDay: weekday(when) === weekday(day(now)) };
+  };
+  const closes = Date.parse(spot.closesAt);
+  const opens = Date.parse(spot.opensAt);
+  if (spot.openNow) {
+    if (closes <= now) return { open: false, text: 'Closed' };
+    // No closing time within a day means it's effectively always open
+    return { open: true, text: closes - now < 864e5 ? `Open now · closes at ${at(spot.closesAt).time}` : 'Open now' };
+  }
+  if (opens <= now) return { open: true, text: 'Open now' };
+  if (!opens) return { open: false, text: 'Closed' };
+  const { time, dayName, sameDay } = at(spot.opensAt);
+  return { open: false, text: `Closed · opens ${sameDay ? '' : `${dayName} `}at ${time}` };
+}
+
 function escapeHtml(s) {
   if (!s) return '';
   return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
@@ -534,6 +570,7 @@ if (rerollTop) rerollTop.onclick = () => reshuffleResults();
 function showDetail(spot) {
   state.lastMatch = spot;
   const c = $('#detail-content');
+  const hours = hoursInfo(spot);
   c.innerHTML = `
     <div class="detail-hero">
       <div class="detail-cuisine">${escapeHtml(spot.cuisine)}</div>
@@ -555,7 +592,7 @@ function showDetail(spot) {
       <p>${escapeHtml(spot.why || '—')}</p>
     </div>
     ${spot.address ? `<div class="detail-section"><h4>Address</h4><p>${escapeHtml(spot.address)}</p></div>` : ''}
-    ${spot.openNow !== undefined ? `<div class="detail-section"><h4>Status</h4><p>${spot.openNow ? '<span class="status-open">Open now</span>' : 'Closed'}</p></div>` : ''}
+    ${hours ? `<div class="detail-section"><h4>Hours</h4><p>${hours.open ? `<span class="status-open">${hours.text}</span>` : hours.text}</p></div>` : ''}
     <div class="detail-action-row">
       <button class="primary-btn" id="detail-directions">Directions</button>
       ${spot.phone ? `<button class="ghost-btn" id="detail-call">Call</button>` : `<button class="ghost-btn" id="detail-website">Website</button>`}
@@ -670,6 +707,9 @@ function startNewRoom(code) {
     myVotes: {},
     matchedSpots: [],
     tallyBySpot: {},
+    avatars: {},
+    lastSwipe: null,
+    seenMatches: new Set(),
     searching: false,
     answers: { cravings: new Set(), text: '', dietary: new Set(getDietaryPrefs()), sent: false },
   });
@@ -752,21 +792,31 @@ function renderLobby({ people, isHost }) {
   start.textContent = searching ? 'Searching…' : waiting && people.length > 1 ? 'Start without them' : 'Find our spots';
 }
 
-// Pulls the lobby from the server. Runs on every room event, on the polling
-// fallback, and when a phone wakes up.
-async function refreshLobby() {
+// Pulls the room from the server and updates whichever screen is showing. Runs
+// on room events, on the polling fallback, and when a phone wakes up.
+async function refreshRoom() {
   const code = state.group.roomCode;
-  if (!code || !beforeSwiping()) return;
+  const inRoom = () => code && code === state.group.roomCode && (beforeSwiping() || ['room', 'match'].includes(document.documentElement.dataset.screen));
+  if (!inRoom()) return;
   try {
     const r = await fetch(`/api/room/${code}/state?voterId=${encodeURIComponent(state.group.voterId)}`);
     if (!r.ok) return;
     const data = await r.json();
-    if (code !== state.group.roomCode || !beforeSwiping()) return;
-    if (data.started) await loadStack();
+    if (!inRoom()) return;
+    if (!beforeSwiping()) {
+      renderFriends(data.people);
+      loadAvatars(data.people);
+      if (data.everyoneDone && state.group.markedFinished) {
+        // Covers polling, and phones that were asleep when the event went out
+        if (!state.group.sessionEndedShown) showSessionEnd(data.matches);
+        return;
+      }
+      applyMatches(data.matches);
+    } else if (data.started) await loadStack();
     else renderLobby(data);
   } catch (e) { console.error(e); }
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshLobby(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshRoom(); });
 
 let loadingStack = false;
 async function loadStack() {
@@ -782,7 +832,6 @@ async function loadStack() {
     state.group.location = room.location;
     state.group.swipeIndex = 0;
     enterRoom();
-    $('#rs-people').textContent = room.participants;
     if (room.widenedTo) toast(`Not much nearby, so we looked up to ${room.widenedTo} mi`, 3500);
   } catch (e) {
     toast(e.message);
@@ -793,7 +842,7 @@ async function loadStack() {
 
 function setSearching(on) {
   state.group.searching = on;
-  return refreshLobby();
+  return refreshRoom();
 }
 
 $('#lobby-start').onclick = async () => {
@@ -803,7 +852,7 @@ $('#lobby-start').onclick = async () => {
   $('#lobby-status').textContent = 'Finding spots for everyone…';
   try {
     await roomPost('start');
-    await refreshLobby();
+    await refreshRoom();
   } catch (e) {
     toast(e.message, 4000);
     await setSearching(false);
@@ -823,11 +872,13 @@ function leaveLobby() {
 function enterRoom() {
   state.group.markedFinished = false;
   state.group.sessionEndedShown = false;
+  state.group.lastSwipe = null;
   state.lastMatch = null;
   $('#rc-code').textContent = state.group.roomCode;
   $('#swipe-controls').hidden = false;
   show('room');
   buildSwipeStack();
+  refreshRoom();
   // Already connected when coming from the lobby
   if (!state.group.channel && !state.group.pollInterval) connectToRoom();
 }
@@ -839,10 +890,10 @@ function buildSwipeStack() {
   $('#rs-progress').textContent = `${state.group.swipeIndex}/${state.group.candidates.length}`;
   renderSwipeProgress();
   if (remaining.length === 0) {
-    area.innerHTML = '<div class="swipe-loading">You\'ve swiped them all. Waiting on the others…</div>';
+    area.innerHTML = `<div class="swipe-loading"><p>You've swiped them all. Waiting on the others…</p>${state.group.lastSwipe ? '<button type="button" class="text-btn">Undo last swipe</button>' : ''}</div>`;
+    const undo = area.querySelector('button');
+    if (undo) undo.onclick = undoSwipe;
     $('#swipe-controls').hidden = true;
-    state.group.swipedMembers.add(state.group.voterId);
-    renderPresence();
     // Tell the server this voter is done with their stack
     if (!state.group.markedFinished) {
       state.group.markedFinished = true;
@@ -850,6 +901,8 @@ function buildSwipeStack() {
     }
     return;
   }
+  $('#swipe-controls').hidden = false;
+  $('#swipe-undo').disabled = !state.group.lastSwipe;
   const visible = remaining.slice(0, 3);
   visible.reverse().forEach((spot, idx) => {
     const reverseIdx = visible.length - 1 - idx;
@@ -868,15 +921,19 @@ function renderSwipeProgress() {
   bar.firstElementChild.style.width = `${(state.group.swipeIndex / total) * 100}%`;
 }
 
+// Votes, undos and finishes go out one at a time and in order, so an undo can
+// never reach the server before the vote it takes back.
+let roomQueue = Promise.resolve();
+function queueRoomPost(action, body) {
+  const code = state.group.roomCode;
+  const sent = roomQueue.then(() => roomPost(action, { name: myName(), ...body }, code));
+  roomQueue = sent.catch(e => console.error(e));
+  return sent;
+}
+
 async function postFinish() {
   try {
-    const r = await fetch(`/api/room/${state.group.roomCode}/finish`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ voterId: state.group.voterId }),
-    });
-    if (!r.ok) return;
-    const data = await r.json();
+    const data = await queueRoomPost('finish');
     // If we're the last one done, the server will publish a session-ended event
     // and the channel listener will handle it. But also handle it locally just in case.
     if (data.everyoneDone && data.finalMatches) {
@@ -896,13 +953,17 @@ function createSwipeCard(spot, stackPos) {
   const curatedLabel = state.group.roomCode ? 'Curated for the Group' : 'Curated for You';
   const dietaryTag = getDietaryPrefs().values().next().value;
   const friend = spot.sourceFriend;
+  const hours = hoursInfo(spot);
+  const facts = [
+    spot.rating ? `<span class="sc-score"><span class="sc-star" aria-hidden="true">★</span> ${spot.rating.toFixed(1)} <span class="sc-reviews">(${spot.reviewCount || 0})</span></span>` : '',
+    distanceText(spot),
+    escapeHtml(spot.neighborhood || ''),
+  ].filter(Boolean);
   card.innerHTML = `
     <div class="sc-curated">${curatedLabel}</div>
     <div class="sc-name">${escapeHtml(spot.name)}</div>
-    <div class="sc-meta">
-      <span>${escapeHtml(spot.neighborhood || '')}</span>
-      ${spot.distance ? `<span class="sc-meta-dot"></span><span>${spot.distance} mi</span>` : ''}
-    </div>
+    <div class="sc-meta">${facts.map(f => `<span>${f}</span>`).join('<span class="sc-meta-dot"></span>')}</div>
+    ${hours ? `<div class="sc-hours${hours.open ? ' open' : ''}">${hours.text}</div>` : ''}
     <div class="sc-vibe">${escapeHtml(spot.vibe || spot.why || '')}</div>
     <div class="sc-tags">
       <span class="sc-tag">${escapeHtml(spot.priceLevel || '$$')}</span>
@@ -910,7 +971,6 @@ function createSwipeCard(spot, stackPos) {
     </div>
     ${friend ? `<div class="sc-via">Via ${escapeHtml(friend.name.split(' ')[0])}'s List</div>` : ''}
     <div class="sc-image">${placePhotoUrl(spot) ? `<img class="place-photo" src="${placePhotoUrl(spot)}" alt="${escapeHtml(spot.name)}" loading="lazy" />` : `${foodIcon('icon-xl')}<span class="sc-image-caption">Insert Image</span>`}</div>
-    ${spot.rating ? `<div class="sc-rating"><span class="sc-rating-stars">${starString(spot.rating)}</span><span>${spot.rating.toFixed(1)} · ${spot.reviewCount || 0} reviews</span></div>` : ''}
     ${quickSaveButtonsHTML()}
     <div class="swipe-overlay yes">YES</div>
     <div class="swipe-overlay no">NOPE</div>
@@ -968,13 +1028,31 @@ function attachSwipe(card, spot) {
 function doSwipe(card, spot, direction) {
   card.classList.add(direction === 'right' ? 'gone-right' : 'gone-left');
   const vote = direction === 'right' ? 'yes' : 'no';
-  state.group.myVotes[spot.id || spot.name] = vote;
-  postVote(spot.id || spot.name, vote);
+  const spotId = spot.id || spot.name;
+  state.group.myVotes[spotId] = vote;
+  // Undo waits until the card has left, so it can't land mid-swipe
+  state.group.lastSwipe = null;
+  $('#swipe-undo').disabled = true;
+  queueRoomPost('vote', { spotId, vote }).catch(() => {});
   setTimeout(() => {
     state.group.swipeIndex++;
+    state.group.lastSwipe = { spotId, vote };
     buildSwipeStack();
   }, 250);
 }
+
+function undoSwipe() {
+  const last = state.group.lastSwipe;
+  if (!last || state.group.sessionEndedShown) return;
+  state.group.lastSwipe = null;
+  delete state.group.myVotes[last.spotId];
+  state.group.swipeIndex--;
+  state.group.markedFinished = false;
+  buildSwipeStack();
+  $('#swipe-area').lastElementChild.classList.add(last.vote === 'yes' ? 'back-from-right' : 'back-from-left');
+  queueRoomPost('undo', { spotId: last.spotId }).catch(() => toast('Could not undo. Check your connection.'));
+}
+$('#swipe-undo').onclick = undoSwipe;
 
 $('#swipe-yes').onclick = () => {
   const card = $('#swipe-area .swipe-card:not(.stacked-1):not(.stacked-2):not(.gone-left):not(.gone-right)');
@@ -988,16 +1066,6 @@ $('#swipe-no').onclick = () => {
   const spot = state.group.candidates[state.group.swipeIndex];
   if (spot) doSwipe(card, spot, 'left');
 };
-
-async function postVote(spotId, vote) {
-  try {
-    await fetch(`/api/room/${state.group.roomCode}/vote`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ spotId, vote, voterId: state.group.voterId }),
-    });
-  } catch (e) { console.error(e); }
-}
 
 async function connectToRoom() {
   const config = await getPusherConfig();
@@ -1033,28 +1101,20 @@ async function connectToRoom() {
   const channel = pusher.subscribe(channelName);
   state.group.channel = channel;
 
-  channel.bind('pusher:subscription_succeeded', (members) => {
-    state.group.members = {};
-    members.each(m => { state.group.members[m.id] = m.info; });
-    renderPresence();
-    refreshLobby(); // catch anything that happened before we were connected
+  channel.bind('pusher:subscription_succeeded', () => {
+    refreshRoom(); // catch anything that happened before we were connected
   });
 
-  channel.bind('lobby-updated', refreshLobby);
-  channel.bind('searching', () => setSearching(true));
-  channel.bind('search-failed', () => setSearching(false));
-  channel.bind('started', refreshLobby);
-
   channel.bind('pusher:member_added', (member) => {
-    state.group.members[member.id] = member.info;
-    renderPresence();
     showVoteFlash(`${member.info.name} joined`);
   });
 
-  channel.bind('pusher:member_removed', (member) => {
-    delete state.group.members[member.id];
-    renderPresence();
-  });
+  channel.bind('lobby-updated', refreshRoom);
+  channel.bind('searching', () => setSearching(true));
+  channel.bind('search-failed', () => setSearching(false));
+  channel.bind('started', refreshRoom);
+  channel.bind('participants', refreshRoom);
+  channel.bind('voter-finished', refreshRoom);
 
   channel.bind('vote', (data) => {
     if (data.tally) state.group.tallyBySpot[data.spotId] = data.tally.yes;
@@ -1062,36 +1122,11 @@ async function connectToRoom() {
       const tallyText = data.tally.yes > 1 ? ` (${data.tally.yes} now)` : '';
       showVoteFlash(`Someone said yes${tallyText}`);
     }
-    $('#rs-progress').textContent = `${state.group.swipeIndex}/${state.group.candidates.length}`;
-    if (typeof data.totalMatches === 'number') {
-      renderMatchesCount(data.totalMatches);
-    }
-    if (typeof data.participants === 'number') {
-      $('#rs-people').textContent = data.participants;
-    }
+    if (Array.isArray(data.allMatches)) applyMatches(data.allMatches);
   });
 
-  channel.bind('participants', (data) => {
-    if (typeof data.participants === 'number') {
-      $('#rs-people').textContent = data.participants;
-    }
-  });
-
-  channel.bind('match', async (data) => {
-    if (Array.isArray(data.allMatches)) {
-      state.group.matchedSpots = data.allMatches;
-      renderMatchesCount(data.allMatches.length);
-    }
-    if (state.lastMatch) return;
-    const matchSpot = state.group.candidates.find(c => (c.id || c.name) === data.spotId);
-    if (matchSpot) showMatch(matchSpot);
-  });
-
-  channel.bind('voter-finished', (data) => {
-    if (data.voterId && data.voterId !== state.group.voterId) {
-      state.group.swipedMembers.add(data.voterId);
-      renderPresence();
-    }
+  channel.bind('match', (data) => {
+    if (Array.isArray(data.allMatches)) applyMatches(data.allMatches);
   });
 
   channel.bind('session-ended', (data) => {
@@ -1105,8 +1140,20 @@ async function connectToRoom() {
   });
 }
 
+// Undo can remove a match, so this always replaces the list
+function applyMatches(ids) {
+  const { group } = state;
+  group.matchedSpots = ids;
+  group.seenMatches.forEach(id => { if (!ids.includes(id)) group.seenMatches.delete(id); });
+  renderMatchesCount(ids.length);
+  if (state.lastMatch || document.documentElement.dataset.screen !== 'room') return;
+  const spot = group.candidates.find(c => ids.includes(c.id || c.name) && !group.seenMatches.has(c.id || c.name));
+  if (spot) showMatch(spot);
+}
+
 function renderMatchesCount(count) {
   $('#rs-matches').textContent = count;
+  $('#rs-matches-label').textContent = count === 1 ? 'match' : 'matches';
   const btn = $('#rs-matches-btn');
   if (btn) {
     if (count > 0) btn.classList.add('has-matches');
@@ -1148,20 +1195,35 @@ function openMatchesDialog() {
 $('#rs-matches-btn').onclick = openMatchesDialog;
 $('#close-matches').onclick = () => $('#matches-modal').close();
 
-function renderPresence() {
-  const row = $('#presence-row');
-  const memberCount = Object.keys(state.group.members).length || 1;
-  $('#rs-people').textContent = memberCount;
+// Friends in the room header: photo or initial, with a check once they're done
+const MAX_FRIENDS_SHOWN = 5;
+function renderFriends(people) {
+  const friends = people.filter(p => !p.isYou);
+  const shown = friends.slice(0, MAX_FRIENDS_SHOWN);
+  const extra = friends.length - shown.length;
+  $('#room-friends').innerHTML = shown.map(p => {
+    const photo = state.group.avatars[p.pid];
+    const label = `${p.name}${p.finished ? ', finished swiping' : ', still swiping'}`;
+    return `<span class="room-friend" role="listitem" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">
+      <span class="room-friend-face">${photo ? `<img class="avatar-photo" src="${escapeHtml(photo)}" alt="" />` : escapeHtml((p.name.trim()[0] || '?').toUpperCase())}</span>
+      ${p.finished ? '<span class="room-friend-check"><svg class="icon"><use href="#i-check"></use></svg></span>' : ''}
+    </span>`;
+  }).join('') + (extra > 0 ? `<span class="room-friend-more">+${extra}</span>` : '');
+}
 
-  if (memberCount <= 1) {
-    row.hidden = true;
-    return;
-  }
-  row.hidden = false;
-  row.innerHTML = Object.entries(state.group.members).map(([id, info]) => {
-    const swiped = state.group.swipedMembers.has(id);
-    return `<span class="presence-chip${swiped ? ' swiped' : ''}"><span class="dot"></span>${escapeHtml(info.name || 'Anon')}</span>`;
-  }).join('');
+// Photos are fetched only when someone new shows up
+let knownPids = '';
+async function loadAvatars(people) {
+  const code = state.group.roomCode;
+  const pids = code + people.map(p => p.pid).join();
+  if (pids === knownPids) return;
+  knownPids = pids;
+  try {
+    const r = await fetch(`/api/room/${code}/avatars`);
+    if (!r.ok || code !== state.group.roomCode) return;
+    state.group.avatars = (await r.json()).avatars || {};
+    renderFriends(people);
+  } catch (e) { console.error(e); }
 }
 
 function showVoteFlash(msg) {
@@ -1174,21 +1236,7 @@ function showVoteFlash(msg) {
 
 function startPollingFallback() {
   if (state.group.pollInterval) clearInterval(state.group.pollInterval);
-  state.group.pollInterval = setInterval(async () => {
-    if (beforeSwiping()) { refreshLobby(); return; }
-    try {
-      const r = await fetch(`/api/room/${state.group.roomCode}/state`);
-      if (!r.ok) return;
-      const data = await r.json();
-      $('#rs-people').textContent = data.participants;
-      renderMatchesCount(data.matches.length);
-      state.group.matchedSpots = data.matches;
-      if (data.matches.length > 0 && !state.lastMatch) {
-        const matchSpot = state.group.candidates.find(c => (c.id || c.name) === data.matches[0]);
-        if (matchSpot) showMatch(matchSpot);
-      }
-    } catch (e) { console.error(e); }
-  }, 2000);
+  state.group.pollInterval = setInterval(refreshRoom, 2000);
 }
 
 function disconnectRoom() {
@@ -1201,8 +1249,6 @@ function disconnectRoom() {
     clearInterval(state.group.pollInterval);
     state.group.pollInterval = null;
   }
-  state.group.members = {};
-  state.group.swipedMembers = new Set();
 }
 
 function showSessionEnd(matchIds) {
@@ -1278,6 +1324,7 @@ $('#se-restart').onclick = () => {
 
 function showMatch(spot) {
   state.lastMatch = spot;
+  state.group.seenMatches.add(spot.id || spot.name);
   // Don't disconnect — user might want to keep swiping for more matches
   const photoUrl = placePhotoUrl(spot);
   $('#match-image').innerHTML = photoUrl ? `<img class="place-photo" src="${photoUrl}" alt="${escapeHtml(spot.name)}" loading="lazy" />` : foodIcon('icon-xl');
@@ -1357,7 +1404,7 @@ function renderRecents() {
 }
 
 $('#mood-back').onclick = () => {
-  if (state.group.answers?.sent) { show('lobby'); refreshLobby(); }
+  if (state.group.answers?.sent) { show('lobby'); refreshRoom(); }
   else leaveLobby();
 };
 $('#lobby-back').onclick = leaveLobby;
