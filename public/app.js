@@ -505,6 +505,7 @@ function renderResults() {
     const card = document.createElement('div');
     card.className = 'result-card';
     const photo = placePhotoUrl(spot);
+    const hours = hoursInfo(spot);
     card.innerHTML = `
       <div class="rc-photo">${photo ? `<img class="place-photo" src="${photo}" alt="" loading="lazy" />` : foodIcon('icon-xl')}</div>
       <div class="rc-name">${escapeHtml(spot.name)}</div>
@@ -515,6 +516,7 @@ function renderResults() {
         <span>${escapeHtml(spot.neighborhood || '')}</span>
         ${spot.distance ? `<span class="rc-meta-dot"></span><span>${spot.distance} mi</span>` : ''}
       </div>
+      ${hours ? `<div class="rc-hours${hours.open ? ' open' : ''}">${hours.text}</div>` : ''}
       <div class="rc-vibe"><span class="rc-fit-label">Why it fits</span>${escapeHtml(spot.fit || spot.why || '')}</div>
       ${spot.rating ? `<div class="rc-rating"><span class="rc-stars">${starString(spot.rating)}</span><span>${spot.rating.toFixed(1)} · ${spot.reviewCount || 0} reviews</span></div>` : ''}
       ${quickSaveButtonsHTML()}

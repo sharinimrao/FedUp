@@ -590,9 +590,11 @@ html[data-screen="match"] .match-burst .ghost-btn { background: var(--white); }
 }
 .rc-fit-label { display: block; font-size: 14px; font-weight: 600; }
 .rc-price { font-size: 15px; font-weight: 600; padding-top: 2px; }
-.rc-photo, .rc-meta, .rc-vibe, .rc-rating, .result-card .quick-save-row { grid-column: 1 / -1; }
+.rc-photo, .rc-meta, .rc-hours, .rc-vibe, .rc-rating, .result-card .quick-save-row { grid-column: 1 / -1; }
 .rc-meta, .smc-meta { font-size: 14px; color: var(--gray); }
 .rc-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rc-hours { font-size: 14px; font-weight: 500; color: var(--gray); }
+.rc-hours.open { color: var(--espresso); font-weight: 600; }
 .rc-meta-dot, .sc-meta-dot { width: 4px; height: 4px; background: var(--mandarin); border-radius: 50%; }
 .rc-vibe, .smc-vibe { font-size: 15px; line-height: 1.45; margin-top: 6px; }
 .rc-rating {
