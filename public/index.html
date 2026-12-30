@@ -105,6 +105,10 @@
   <path d="M21 10L7 24l14 14M8 24h33" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
 </symbol>
 
+<symbol id="i-arrow" viewBox="0 0 48 48">
+  <path d="M27 10l14 14-14 14M40 24H7" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+</symbol>
+
 </defs>
 </svg>
 
@@ -159,24 +163,26 @@
 
   <section class="screen" id="screen-home">
     <div class="hero">
-      <h1 class="display">What's your next big eats?</h1>
+      <p class="greeting" id="home-greeting" hidden></p>
+      <h1 class="display">What are we eating tonight?</h1>
     </div>
     <div class="mode-cards">
-      <button class="mode-card pick" data-mode="solo">
-        <h3>Pick for Me…</h3>
-        <div class="mode-icons">
-          <svg class="icon icon-lg"><use href="#i-coffee"></use></svg>
-          <svg class="icon icon-lg"><use href="#i-cocktail"></use></svg>
-          <svg class="icon icon-lg"><use href="#i-cupcake"></use></svg>
+      <div class="mode-card group-card">
+        <img class="card-peek" src="assets/spaghetti.png" width="348" height="220" alt="" />
+        <div class="card-label">With friends</div>
+        <h2>Settle the group debate</h2>
+        <p>Everyone swipes. FedUp finds the spot you all like.</p>
+        <div class="card-actions">
+          <button class="primary-btn small" id="home-start-room">Start a room</button>
+          <button class="text-btn" id="home-join-room">Join with code</button>
         </div>
-      </button>
-      <button class="mode-card" data-mode="group">
-        <h3>Settle a Group Debate…</h3>
-        <div class="mode-icons">
-          <svg class="icon icon-lg"><use href="#i-coffee"></use></svg>
-          <svg class="icon icon-lg"><use href="#i-cocktail"></use></svg>
-          <svg class="icon icon-lg"><use href="#i-cupcake"></use></svg>
-        </div>
+      </div>
+      <button class="mode-card pick" id="home-pick">
+        <span class="card-copy">
+          <span class="card-title">Pick for me</span>
+          <span>Tell us the craving, get 3 spots.</span>
+        </span>
+        <span class="round-arrow" aria-hidden="true"><svg class="icon icon-sm"><use href="#i-arrow"></use></svg></span>
       </button>
     </div>
     <div class="recents" id="recents-section" hidden>
@@ -186,31 +192,21 @@
   </section>
 
   <section class="screen" id="screen-solo">
-    <h2 class="screen-title">PICK FOR ME</h2>
-    <button class="back-btn back-row" data-back="home">
-      <svg class="icon icon-sm"><use href="#i-back"></use></svg>
-      <span>Set your own filters</span>
-    </button>
+    <button class="back-btn" data-back="home" aria-label="Back"><svg class="icon icon-md"><use href="#i-back"></use></svg></button>
+    <h2 class="page-title">Pick for me</h2>
+    <p class="page-sub">Three quick questions, three spots.</p>
 
     <div class="field">
-      <label for="solo-location"><svg class="icon icon-xs"><use href="#i-pin"></use></svg> Where are you?</label>
+      <label for="solo-location">Where are you?</label>
       <input type="text" id="solo-location" placeholder="City, neighborhood, or zip" autocomplete="off" />
       <button class="text-btn" id="use-my-location">Use my Location</button>
     </div>
 
     <div class="field">
-      <label for="solo-preferences-search"><svg class="icon icon-xs"><use href="#i-search"></use></svg> Preferences:</label>
-      <input type="text" id="solo-preferences-search" placeholder="Search any cuisine or craving…" autocomplete="off" />
-    </div>
-
-    <div class="field">
-      <label>Quick Picks:</label>
-      <div class="quickpick-row" id="solo-quickpicks"></div>
-    </div>
-
-    <div class="field">
-      <label>What sounds good? <span class="hint" id="solo-cuisine-count">tap any that fit</span></label>
+      <div class="field-label">What sounds good? <span class="hint" id="solo-cuisine-count">tap any that fit</span></div>
+      <input type="text" id="solo-preferences-search" placeholder="Search any cuisine or craving…" aria-label="Search cuisines" autocomplete="off" hidden />
       <div class="pill-row" id="solo-cuisines"></div>
+      <p class="dietary-line" id="solo-dietary-line" hidden></p>
     </div>
 
     <div class="field" hidden>
@@ -218,18 +214,10 @@
     </div>
 
     <div class="field">
-      <label>Dietary Preferences:</label>
-      <div class="dietary-row" id="solo-dietary"></div>
+      <div class="field-label">How much, and how far?</div>
+      <div class="segmented" id="solo-price" role="group" aria-label="Price"></div>
+      <div class="segmented" id="solo-distance" role="group" aria-label="Distance"></div>
     </div>
-
-          <div class="field">
-        <label>Price</label>
-        <div class="price-pills" id="solo-price"></div>
-      </div>
-      <div class="field">
-        <label>Within <span class="dist-out" id="solo-dist-out">5 mi</span></label>
-        <input type="range" id="solo-distance" min="1" max="25" step="1" value="5" />
-      </div>
 
     <button class="primary-btn" id="solo-find">
       <span>Find My Pick</span>
@@ -239,7 +227,7 @@
 
   <section class="screen" id="screen-results">
     <button class="back-btn" data-back="solo"><svg class="icon icon-sm"><use href="#i-back"></use></svg> refine</button>
-    <h2 class="screen-title" id="results-title">Six results.</h2>
+    <h2 class="screen-title" id="results-title">Three spots.</h2>
     <p class="results-sub" id="results-sub"></p>
     <div class="reshuffle-top">
       <button id="reroll-top">
@@ -250,7 +238,7 @@
     <div id="results-list"></div>
     <button class="ghost-btn" id="reroll-btn">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16"><path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5"/></svg>
-      Different six
+      Show me different ones
     </button>
   </section>
 
@@ -267,24 +255,17 @@
 
     <div class="group-actions">
       <button class="group-action" id="create-room-btn">
-        <div class="ga-body"><h3>Start a New Room +</h3></div>
-        <div class="ga-icons">
-          <svg class="icon icon-lg"><use href="#i-coffee"></use></svg>
-          <svg class="icon icon-lg"><use href="#i-cocktail"></use></svg>
-          <svg class="icon icon-lg"><use href="#i-cupcake"></use></svg>
-        </div>
+        <span class="card-copy">
+          <span class="card-title">Start a new room</span>
+          <span>Set the filters, then share the code.</span>
+        </span>
+        <span class="round-arrow" aria-hidden="true"><svg class="icon icon-sm"><use href="#i-arrow"></use></svg></span>
       </button>
-      <div class="group-action" id="join-room-btn" role="button" tabindex="0">
-        <div class="ga-body"><h3>Join an Existing Room</h3></div>
+      <div class="group-action join-card" id="join-room-btn">
+        <label class="card-title" for="room-code-input">Join with code</label>
         <div class="join-input" id="join-input-wrap">
-          <span class="join-input-label">Enter code:</span>
-          <input type="text" id="room-code-input" placeholder="····" aria-label="Room code" maxlength="4" />
+          <input type="text" id="room-code-input" placeholder="····" maxlength="4" autocomplete="off" autocapitalize="characters" />
           <button class="primary-btn small" id="join-confirm" hidden>Join →</button>
-        </div>
-        <div class="ga-icons">
-          <svg class="icon icon-lg"><use href="#i-coffee"></use></svg>
-          <svg class="icon icon-lg"><use href="#i-cocktail"></use></svg>
-          <svg class="icon icon-lg"><use href="#i-cupcake"></use></svg>
         </div>
       </div>
     </div>

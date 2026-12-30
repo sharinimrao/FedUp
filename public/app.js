@@ -1,4 +1,12 @@
-const CUISINES = ['Pizza','Burgers','Mexican','Chinese','Thai','Japanese','Italian','Indian','BBQ','Sushi','Mediterranean','Vietnamese','Korean','American','Breakfast','Seafood','Vegetarian','Dessert','Boba','Bars','Smoothies/Juice','Coffee','Gluten-Free'];
+const CUISINES = ['Pizza','Burgers','Mexican','Chinese','Thai','Japanese','Italian','Indian','BBQ','Sushi','Mediterranean','Vietnamese','Korean','American','Breakfast','Seafood','Dessert','Boba','Bars','Smoothies/Juice','Coffee'];
+const CUISINES_SHOWN = 8; // Pick for me shows these, the rest sit behind "More"
+const SOLO_SPOTS = 3;
+const SOLO_PRICES = ['$', '$$', '$$$'].map(p => ({ label: p, value: p }));
+const SOLO_DISTANCES = [ // miles
+  { label: 'Walkable', value: 1 },
+  { label: 'Short drive', value: 5 },
+  { label: 'Anywhere', value: 25 },
+];
 const PRICES = ['$','$$','$$$','$$$$'];
 function icon(name, sizeClass = 'icon-md') { return `<svg class="icon ${sizeClass}"><use href="#i-${name}"></use></svg>`; }
 const QUICKPICKS = [
@@ -154,12 +162,19 @@ function show(screenId) {
   // The match screen paints the whole page Electricity (see styles.css).
   document.documentElement.dataset.screen = screenId;
   $('meta[name="theme-color"]').content = screenId === 'match' ? '#FFBB33' : '#FFFFFF';
+  if (screenId === 'home') renderGreeting();
   $('#topbar').hidden = !TOPBAR_SCREENS.has(screenId);
   const showNav = BOTTOM_NAV_SCREENS.has(screenId);
   $('#bottom-nav').hidden = !showNav;
   document.body.classList.toggle('has-bottom-nav', showNav);
   $$('#bottom-nav button').forEach(b => b.classList.toggle('active', b.dataset.nav === (NAV_TAB_FOR[screenId] || screenId)));
   window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+function renderGreeting() {
+  const first = state.currentUser?.name?.trim().split(/\s+/)[0];
+  $('#home-greeting').textContent = first ? `Hi ${first}` : '';
+  $('#home-greeting').hidden = !first;
 }
 
 function toast(msg, ms = 2200) {
@@ -249,26 +264,75 @@ function renderPrice(containerId, selected, onChange) {
   });
 }
 
+function renderSegmented(containerId, options, selected, onChange) {
+  const c = $(containerId);
+  c.innerHTML = '';
+  options.forEach(({ label, value }) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.className = value === selected ? 'selected' : '';
+    b.setAttribute('aria-pressed', value === selected);
+    b.onclick = () => onChange(value);
+    c.appendChild(b);
+  });
+}
+
+// Eight chips plus "More". Anything already picked stays visible when collapsed.
+function renderSoloCuisines() {
+  const { cuisines, vetoes, showAllCuisines } = state.solo;
+  const items = CUISINES.filter((c, i) => showAllCuisines || i < CUISINES_SHOWN || cuisines.has(c));
+  const row = $('#solo-cuisines');
+  row.innerHTML = '';
+  const addChip = (label, className, onclick) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = className;
+    b.textContent = label;
+    b.onclick = onclick;
+    row.appendChild(b);
+    return b;
+  };
+  items.forEach(item => {
+    const picked = cuisines.has(item);
+    addChip(item, 'pill' + (picked ? ' selected' : ''), () => {
+      if (picked) cuisines.delete(item);
+      else { cuisines.add(item); vetoes.delete(item); }
+      buildSoloScreen();
+    }).setAttribute('aria-pressed', picked);
+  });
+  addChip(showAllCuisines ? 'Less' : 'More', 'pill-more', () => {
+    state.solo.showAllCuisines = !showAllCuisines;
+    $('#solo-preferences-search').value = '';
+    buildSoloScreen();
+  }).setAttribute('aria-expanded', !!showAllCuisines);
+
+  const search = $('#solo-preferences-search');
+  search.hidden = !showAllCuisines;
+  if (search.oninput) search.oninput(); // keep an active filter applied
+  $('#solo-cuisine-count').textContent = cuisines.size ? `${cuisines.size} picked` : 'tap any that fit';
+}
+
+function renderDietaryLine() {
+  const prefs = DIETARY_OPTIONS.filter(o => getDietaryPrefs().has(o)).reverse();
+  const text = prefs.join(' and ').toLowerCase();
+  const line = $('#solo-dietary-line');
+  line.hidden = !prefs.length;
+  line.textContent = `${text.charAt(0).toUpperCase()}${text.slice(1)}, from your profile`;
+}
+
+// The API searches on the first three terms; dietary preferences go first.
+function soloSearchTerms() {
+  return [...getDietaryPrefs(), ...state.solo.cuisines];
+}
+
 function buildSoloScreen() {
-  if (!state.solo._seededDietary) {
-    state.solo._seededDietary = true;
-    getDietaryPrefs().forEach(p => state.solo.cuisines.add(p));
-  }
-  renderPills('#solo-cuisines', CUISINES, state.solo.cuisines, null, state.solo.vetoes);
-  renderPills('#solo-vetoes', CUISINES, state.solo.vetoes, 'veto', state.solo.cuisines);
-  renderQuickpicks('#solo-quickpicks', state.solo.cuisines, (cuisine) => {
-    if (state.solo.cuisines.has(cuisine)) state.solo.cuisines.delete(cuisine);
-    else state.solo.cuisines.add(cuisine);
-    buildSoloScreen();
-  });
-  renderDietary('#solo-dietary', state.solo.cuisines, (opt) => {
-    if (state.solo.cuisines.has(opt)) state.solo.cuisines.delete(opt);
-    else state.solo.cuisines.add(opt);
-    buildSoloScreen();
-  });
-  const onSoloPrice = (p) => { state.solo.price = p; renderPrice('#solo-price', state.solo.price, onSoloPrice); };
-  renderPrice('#solo-price', state.solo.price, onSoloPrice);
   wirePreferencesSearch('#solo-preferences-search', '#solo-cuisines');
+  renderSoloCuisines();
+  renderPills('#solo-vetoes', CUISINES, state.solo.vetoes, 'veto', state.solo.cuisines);
+  renderDietaryLine();
+  renderSegmented('#solo-price', SOLO_PRICES, state.solo.price, (p) => { state.solo.price = p; buildSoloScreen(); });
+  renderSegmented('#solo-distance', SOLO_DISTANCES, state.solo.distance, (d) => { state.solo.distance = d; buildSoloScreen(); });
 }
 
 function buildGroupSetupScreen() {
@@ -297,28 +361,15 @@ function paintSlider(el) {
 }
 $$('input[type="range"]').forEach(paintSlider);
 
-$('#solo-distance').oninput = (e) => {
-  paintSlider(e.target);
-  state.solo.distance = parseInt(e.target.value);
-  $('#solo-dist-out').textContent = `${state.solo.distance} mi`;
-};
 $('#group-distance').oninput = (e) => {
   paintSlider(e.target);
   state.group.distance = parseInt(e.target.value);
   $('#group-dist-out').textContent = `${state.group.distance} mi`;
 };
 
-$$('.mode-card').forEach(card => {
-  card.onclick = () => {
-    const mode = card.dataset.mode;
-    if (mode === 'solo') {
-      buildSoloScreen();
-      show('solo');
-    } else {
-      show('group-start');
-    }
-  };
-});
+$('#home-pick').onclick = () => { buildSoloScreen(); show('solo'); };
+$('#home-start-room').onclick = () => $('#create-room-btn').click();
+$('#home-join-room').onclick = () => { show('group-start'); $('#room-code-input').focus(); };
 
 $$('.back-btn').forEach(b => {
   b.onclick = () => {
@@ -393,13 +444,17 @@ async function runSoloSearch() {
     const data = await fetchRestaurants({
       location: state.solo.location,
       coords: $('#solo-location').dataset.coords,
-      cuisines: Array.from(state.solo.cuisines),
+      cuisines: soloSearchTerms(),
       vetoes: Array.from(state.solo.vetoes),
       price: state.solo.price,
       distance: effectiveDistance,
-      count: 8,
+      count: SOLO_SPOTS,
       excludeIds: Array.from(state.solo.seenIds),
     });
+    if (!data.restaurants.length) {
+      toast('Nothing matched. Try going further or changing the craving.', 3500);
+      return;
+    }
     state.solo.results = data.restaurants;
     data.restaurants.forEach(r => state.solo.seenIds.add(r.id));
     renderResults();
@@ -421,11 +476,11 @@ async function reshuffleResults() {
     const data = await fetchRestaurants({
       location: state.solo.location,
       coords: $('#solo-location').dataset.coords,
-      cuisines: Array.from(state.solo.cuisines),
+      cuisines: soloSearchTerms(),
       vetoes: Array.from(state.solo.vetoes),
       price: state.solo.price,
       distance: effectiveDistance,
-      count: 8,
+      count: SOLO_SPOTS,
       excludeIds: Array.from(state.solo.seenIds),
     });
     if (!data.restaurants || data.restaurants.length === 0) {
@@ -468,7 +523,7 @@ function renderResults() {
   const list = $('#results-list');
   list.innerHTML = '';
   const titleEl = $('#results-title');
-  if (titleEl) titleEl.textContent = `${state.solo.results.length} results.`;
+  if (titleEl) titleEl.textContent = `${['Zero', 'One', 'Two', 'Three'][state.solo.results.length]} spot${state.solo.results.length === 1 ? '' : 's'}.`;
   const sub = state.solo.cuisines.size
     ? `In the mood for ${Array.from(state.solo.cuisines).slice(0, 3).join(', ')}${state.solo.cuisines.size > 3 ? '…' : ''}`
     : `Within ${state.solo.distance + state.solo.radiusBoost} miles of ${state.solo.location}`;
