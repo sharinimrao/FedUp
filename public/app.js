@@ -308,7 +308,7 @@ function renderDietaryLine() {
   line.textContent = `${text.charAt(0).toUpperCase()}${text.slice(1)}, from your profile`;
 }
 
-// The API searches on the first three terms; dietary preferences go first.
+// The API adds dietary preferences to every craving's search.
 function soloSearchTerms() {
   return [...getDietaryPrefs(), ...state.solo.cuisines];
 }

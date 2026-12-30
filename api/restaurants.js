@@ -3,6 +3,8 @@ import { getSessionUser } from './_auth.js';
 
 const GOOGLE_KEY = process.env.GOOGLE_PLACES_API_KEY;
 
+const DIETARY = ['gluten-free', 'vegetarian'];
+
 const PRICE_MAP = {
   '$':  { min: 0, max: 1 },
   '$$': { min: 1, max: 2 },
@@ -54,7 +56,8 @@ async function searchPlaces({ lat, lng, radiusMeters, query, minPrice, maxPrice 
   if (minPrice !== undefined) {
     body.priceLevels = [];
     const levels = ['PRICE_LEVEL_FREE','PRICE_LEVEL_INEXPENSIVE','PRICE_LEVEL_MODERATE','PRICE_LEVEL_EXPENSIVE','PRICE_LEVEL_VERY_EXPENSIVE'];
-    for (let i = minPrice; i <= maxPrice; i++) body.priceLevels.push(levels[i]);
+    // Google rejects the whole search if FREE is included
+    for (let i = Math.max(1, minPrice); i <= maxPrice; i++) body.priceLevels.push(levels[i]);
   }
   const request = {
     method: 'POST',
@@ -100,13 +103,14 @@ function inferCuisine(types, name) {
   const map = [
     ['boba', 'Boba'], ['bubble_tea', 'Boba'], ['bubble tea', 'Boba'],
     ['juice', 'Smoothies/Juice'], ['smoothie', 'Smoothies/Juice'],
-    ['bar', 'Bars'], ['cocktail', 'Bars'], ['pub', 'Bars'],
     ['pizza', 'Pizza'], ['burger', 'Burgers'], ['mexican', 'Mexican'], ['chinese', 'Chinese'],
     ['thai', 'Thai'], ['japanese', 'Japanese'], ['sushi', 'Sushi'], ['italian', 'Italian'],
     ['indian', 'Indian'], ['barbecue', 'BBQ'], ['bbq', 'BBQ'], ['mediterranean', 'Mediterranean'],
     ['vietnamese', 'Vietnamese'], ['korean', 'Korean'], ['breakfast', 'Breakfast'],
     ['seafood', 'Seafood'], ['steak', 'Steakhouse'], ['cafe', 'Café'], ['bakery', 'Bakery'],
     ['vegan', 'Vegan'], ['vegetarian', 'Vegetarian'],
+    // Last, so a pizza place with a bar is still Pizza
+    ['bar', 'Bars'], ['cocktail', 'Bars'], ['pub', 'Bars'],
   ];
   for (const [needle, label] of map) if (combo.includes(needle)) return label;
   if (t.includes('restaurant')) return 'American';
@@ -264,6 +268,16 @@ export function buildGroupQueries(answers) {
   return { cravings, dietary, fallback, queries: cravings.length ? cravings.map(c => `${diet} ${c} restaurant`.trim()) : [fallback] };
 }
 
+// Fills picked with the best place from each list in turn. Empties the lists.
+function takeTurns(lists, picked, count) {
+  while (picked.size < count && lists.some(list => list.length)) {
+    for (const list of lists) {
+      while (list.length && picked.has(list[0].id)) list.shift();
+      if (list.length && picked.size < count) { const p = list.shift(); picked.set(p.id, p); }
+    }
+  }
+}
+
 // One candidate list for a whole room. Takes the best place from each craving
 // in turn, so one highly rated cuisine can't fill the entire stack.
 export async function searchForGroup(req, { coords, price, distance, answers, count = 10, excludeIds = [], minimum = 1 }) {
@@ -284,12 +298,7 @@ export async function searchForGroup(req, { coords, price, distance, answers, co
       .map(p => ({ ...p, _distance: p.location ? distanceMiles(coords.lat, coords.lng, p.location.latitude, p.location.longitude) : 999 }))
       .filter(p => p._distance <= miles && !excludeIds.includes(p.id) && !personalization.beenThereNames.has((p.displayName?.text || '').toLowerCase()))
       .sort((a, b) => scorePlace(b, personalization) - scorePlace(a, personalization)));
-    while (picked.size < count && ranked.some(list => list.length)) {
-      for (const list of ranked) {
-        while (list.length && picked.has(list[0].id)) list.shift();
-        if (list.length && picked.size < count) { const p = list.shift(); picked.set(p.id, p); }
-      }
-    }
+    takeTurns(ranked, picked, count);
     check(picked.size);
   };
 
@@ -371,56 +380,49 @@ export default async function handler(req, res) {
       'Smoothies/Juice': ['smoothie shop', 'juice bar'],
     };
 
-    let searchQueries;
-    if (params.cuisines && params.cuisines.length > 0) {
-      searchQueries = params.cuisines.slice(0, 3).flatMap(c => {
-        if (CATEGORY_QUERIES[c]) return CATEGORY_QUERIES[c];
-        return [`${c} restaurant`];
-      });
-    } else {
-      searchQueries = ['restaurant'];
-    }
+    // Dietary needs narrow every search ("vegetarian Pizza restaurant"). Searched
+    // on their own, they'd crowd out what the person is actually craving.
+    const wants = params.cuisines || [];
+    const isDiet = (c) => DIETARY.includes(c.toLowerCase());
+    const diet = wants.filter(isDiet).map(c => c.toLowerCase()).join(' ');
+    const cravings = wants.filter(c => !isDiet(c)).slice(0, MAX_GROUP_QUERIES);
+    const cravingQueries = cravings.length
+      ? cravings.map(c => CATEGORY_QUERIES[c] || [`${c} restaurant`])
+      : [['restaurant']];
 
     const personalization = await fetchPersonalizationSignals(req);
 
-    const allPlaces = [];
     const { search, check } = tolerantSearch();
-    const seen = new Set();
     const excludeIds = new Set(params.excludeIds || []);
-    for (const q of searchQueries) {
-      const places = await search({
+    const keep = (p) => {
+      const name = (p.displayName?.text || '').toLowerCase();
+      if (excludeIds.has(p.id) || personalization.beenThereNames.has(name)) return false;
+      const cuisine = inferCuisine(p.types, p.displayName?.text);
+      return !(params.vetoes || []).some(v => name.includes(v.toLowerCase()) || cuisine.toLowerCase() === v.toLowerCase());
+    };
+    let found = 0;
+    const lists = await Promise.all(cravingQueries.map(async (queries) => {
+      const places = (await Promise.all(queries.map(q => search({
         lat: geo.lat,
         lng: geo.lng,
         radiusMeters,
-        query: q,
+        query: `${diet} ${q}`.trim(),
         minPrice: priceRange?.min,
         maxPrice: priceRange?.max,
-      });
-      for (const p of places) {
-        if (seen.has(p.id)) continue;
-        if (excludeIds.has(p.id)) continue;
-        seen.add(p.id);
-        const name = (p.displayName?.text || '').toLowerCase();
-        if (personalization.beenThereNames.has(name)) continue;
-        const cuisine = inferCuisine(p.types, p.displayName?.text);
-        const vetoed = (params.vetoes || []).some(v => name.includes(v.toLowerCase()) || cuisine.toLowerCase() === v.toLowerCase());
-        if (vetoed) continue;
-        allPlaces.push(p);
-      }
-    }
+      })))).flat();
+      found += places.length;
+      return places
+        .filter(keep)
+        .map(p => ({ ...p, _distance: p.location ? distanceMiles(geo.lat, geo.lng, p.location.latitude, p.location.longitude) : 999 }))
+        .filter(p => p._distance <= params.distance)
+        .sort((a, b) => scorePlace(b, personalization) - scorePlace(a, personalization));
+    }));
+    check(found);
 
-    check(allPlaces.length);
-
-    const placesWithDist = allPlaces.map(p => ({
-      ...p,
-      _distance: p.location ? distanceMiles(geo.lat, geo.lng, p.location.latitude, p.location.longitude) : 999,
-    })).filter(p => p._distance <= params.distance);
-
-    placesWithDist.sort((a, b) => scorePlace(b, personalization) - scorePlace(a, personalization));
-
-    const count = params.count || 6;
-    const top = placesWithDist.slice(0, count);
-    const restaurants = top.map(p => ({ ...formatRestaurant(p, params, personalization), distance: p._distance }));
+    const picked = new Map();
+    takeTurns(lists, picked, params.count || 6);
+    const top = [...picked.values()];
+    const restaurants = top.map(p => ({ ...formatRestaurant(p, { ...params, cuisines: cravings }, personalization), distance: p._distance }));
 
     return res.status(200).json({ restaurants, location: geo.formatted });
   } catch (e) {
