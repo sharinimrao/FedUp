@@ -19,7 +19,7 @@ A web app that solves the group restaurant decision problem two ways:
               [Tappable result cards]
 ```
 
-For group mode, room state lives in Vercel KV (Redis). Phones poll every 2 seconds for updates. When every participant has voted yes on the same spot (and nobody voted no), it's declared the match.
+For group mode, room state lives in Postgres (the `rooms` table) and expires an hour after the last activity. Pusher sends live updates, and phones without it poll every 2 seconds. When every participant has voted yes on the same spot (and nobody voted no), it's declared the match.
 
 ## Deploy in 5 minutes
 
@@ -39,13 +39,15 @@ npx vercel
 
 Or use the Vercel dashboard: New Project → Import this repo → Deploy.
 
-### 3. Add KV storage (for group rooms)
+### 3. Add the Postgres database (accounts and group rooms)
 
 In your Vercel dashboard for the project:
 
-1. Go to **Storage** → **Create Database** → **KV**
-2. Vercel auto-injects the `KV_*` env vars
+1. Go to **Storage** → **Create Database** → **Neon (Postgres)**. Vercel adds `POSTGRES_URL` for you.
+2. Create the tables: paste `db/schema.sql` into the Neon SQL Editor, or run `node scripts/migrate.mjs` with `POSTGRES_URL` set.
 3. Redeploy
+
+Already have the database? Run `db/migrations/001_rooms.sql` the same way **before** deploying the code that uses it.
 
 ### 4. Set the API key env vars
 
@@ -97,7 +99,11 @@ fedup/
 │   │   └── [code].js   # GET/POST: room state, votes, join
 │   ├── pusher-auth.js  # Presence channel authorization
 │   ├── config.js       # Returns public Pusher key/cluster to frontend
+│   ├── _db.js          # Postgres client + group room storage
 │   └── _pusher.js      # Shared server-side Pusher helper
+├── db/
+│   ├── schema.sql      # All tables
+│   └── migrations/     # Changes for an existing database
 ├── vercel.json
 ├── package.json
 └── .env.example

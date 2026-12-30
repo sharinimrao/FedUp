@@ -56,6 +56,20 @@ CREATE TABLE IF NOT EXISTS friendships (
   PRIMARY KEY (user_id, friend_id)
 );
 
+-- Group rooms. Each one is a single row, so every vote or answer is one atomic
+-- UPDATE. Rooms last an hour after the last activity.
+CREATE TABLE IF NOT EXISTS rooms (
+  code TEXT PRIMARY KEY,
+  data JSONB NOT NULL,                         -- settings, spots, round, final choice
+  people JSONB NOT NULL DEFAULT '{}'::jsonb,   -- voterId -> name and answers
+  votes JSONB NOT NULL DEFAULT '{}'::jsonb,    -- "voterId:spotId" -> yes | no
+  finished JSONB NOT NULL DEFAULT '{}'::jsonb, -- voterId -> 1
+  avatars JSONB NOT NULL DEFAULT '{}'::jsonb,  -- public id -> photo
+  locked_until TIMESTAMPTZ,                    -- set while a search is running
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;
 
 CREATE INDEX IF NOT EXISTS been_there_user_idx ON been_there(user_id);
@@ -63,3 +77,4 @@ CREATE INDEX IF NOT EXISTS wish_list_user_idx ON wish_list(user_id);
 CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS friendships_friend_idx ON friendships(friend_id);
+CREATE INDEX IF NOT EXISTS rooms_expires_idx ON rooms(expires_at);

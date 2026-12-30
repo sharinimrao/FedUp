@@ -1,4 +1,5 @@
-// One-off schema runner. Usage: node scripts/migrate.mjs
+// One-off schema runner. Usage: node scripts/migrate.mjs [file.sql]
+// Runs db/schema.sql unless given a file, e.g. db/migrations/001_rooms.sql
 // Requires POSTGRES_URL in the environment (`vercel env pull .env.local` first).
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +9,7 @@ import { sql } from '@vercel/postgres';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 async function main() {
-  const schemaPath = join(__dirname, '..', 'db', 'schema.sql');
+  const schemaPath = process.argv[2] || join(__dirname, '..', 'db', 'schema.sql');
   const schema = readFileSync(schemaPath, 'utf8');
 
   // @vercel/postgres's sql`` tag only runs one statement at a time, so split

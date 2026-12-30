@@ -1,4 +1,4 @@
-import { kv } from './_kv.js';
+import { createRoom } from './_db.js';
 import { geocode } from './restaurants.js';
 import { getSessionAvatar } from './_auth.js';
 
@@ -24,15 +24,7 @@ export default async function handler(req, res) {
     // has joined and answered.
     const geo = await geocode(body.coords || String(location));
 
-    let code;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      code = genCode();
-      const existing = await kv.get(`room:${code}`);
-      if (!existing) break;
-    }
-
     const room = {
-      code,
       location,
       coords: { lat: geo.lat, lng: geo.lng },
       price: ['$', '$$', '$$$', '$$$$'].includes(body.price) ? body.price : '$$',
@@ -42,19 +34,18 @@ export default async function handler(req, res) {
       createdAt: Date.now(),
     };
 
-    await kv.set(`room:${code}`, room, { ex: 3600 });
-
-    // Who's in the room, one hash field per person (see room/[code].js)
     const pid = Math.random().toString(36).slice(2, 10); // public id, safe to share with the room
-    await kv.hset(`room:${code}:people`, {
+    const people = {
       [hostVoterId]: { pid, name: String(hostName || 'Host').slice(0, 40), joinedAt: Date.now(), ready: false },
-    });
-    await kv.expire(`room:${code}:people`, 3600);
+    };
     const avatar = await getSessionAvatar(req);
-    if (avatar) {
-      await kv.hset(`room:${code}:avatars`, { [pid]: avatar });
-      await kv.expire(`room:${code}:avatars`, 3600);
+
+    let code;
+    for (let attempt = 0; attempt < 5 && !code; attempt++) {
+      const candidate = genCode();
+      if (await createRoom(candidate, { ...room, code: candidate }, people, avatar ? { [pid]: avatar } : {})) code = candidate;
     }
+    if (!code) throw new Error('Could not create a room. Try again.');
 
     return res.status(200).json({ code });
   } catch (e) {

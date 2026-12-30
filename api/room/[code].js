@@ -1,46 +1,49 @@
-import { kv } from '../_kv.js';
+import {
+  getRoom, getRoomAvatars, addRoomPerson, saveRoomAnswer, removeRoomPerson,
+  saveRoomVote, undoRoomVote, finishRoomPerson, updateRoom, lockRoom, unlockRoom,
+} from '../_db.js';
 import { publish } from '../_pusher.js';
 import { searchForGroup } from '../restaurants.js';
 import { getSessionAvatar } from '../_auth.js';
 
-const ROOM_TTL = 3600;
 const MORE_SPOTS = 6;
 const DIETARY = ['Gluten-Free', 'Vegetarian'];
 const validId = (id) => /^[\w-]{1,40}$/.test(id || '');
 const cleanText = (s, max) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, max);
 
 export default async function handler(req, res) {
+  try {
+    return await handleRoom(req, res);
+  } catch (e) {
+    console.error('Room error:', e);
+    return res.status(e.statusCode || 500).json({ error: 'Something went wrong. Try again.' });
+  }
+}
+
+async function handleRoom(req, res) {
   const url = new URL(req.url, `https://${req.headers.host}`);
   const parts = url.pathname.split('/').filter(Boolean);
-  const code = parts[2];
+  const code = (parts[2] || '').toUpperCase();
   const action = parts[3];
 
   if (!code) {
     return res.status(400).json({ error: 'Missing room code' });
   }
 
-  const key = `room:${code.toUpperCase()}`;
-  const room = await kv.get(key);
+  const room = await getRoom(code);
   if (!room) {
     return res.status(404).json({ error: 'Room not found' });
   }
 
-  // People, votes and finished flags each live in their own hash, one field per
-  // person (or per person and spot), so two people acting at the same moment
-  // can't overwrite each other. The room itself is only written at start.
-  const peopleKey = `${key}:people`;
-  const votesKey = `${key}:votes`;
-  const finishedKey = `${key}:finished`;
-  const avatarsKey = `${key}:avatars`;
-  const keepAlive = () => Promise.all([key, peopleKey, votesKey, finishedKey, avatarsKey].map(k => kv.expire(k, ROOM_TTL)));
   const addPerson = async (voterId, name) => {
+    if (room.people[voterId]) return false;
     const pid = Math.random().toString(36).slice(2, 10);
-    const added = await kv.hsetnx(peopleKey, voterId, { pid, name: cleanText(name, 40) || 'Guest', joinedAt: Date.now(), ready: false });
-    if (added) {
-      const avatar = await getSessionAvatar(req);
-      if (avatar) await kv.hset(avatarsKey, { [pid]: avatar });
-    }
-    return !!added;
+    const avatar = await getSessionAvatar(req);
+    return addRoomPerson(
+      code, voterId,
+      { pid, name: cleanText(name, 40) || 'Guest', joinedAt: Date.now(), ready: false },
+      avatar ? { [pid]: avatar } : {},
+    );
   };
   const channel = `presence-room-${room.code}`;
   const started = Array.isArray(room.candidates);
@@ -49,16 +52,16 @@ export default async function handler(req, res) {
   // One change to the room at a time, always from its latest state, so a double
   // tap can't run (and pay for) a search twice.
   const withRoomLock = async (change) => {
-    const lockKey = `${key}:lock`;
-    if (!(await kv.set(lockKey, 1, { nx: true, ex: 60 }))) return res.status(202).json({ ok: true, searching: true });
+    const fresh = await lockRoom(code);
+    if (!fresh) return res.status(202).json({ ok: true, searching: true });
     try {
-      return await change(await kv.get(key));
+      return await change(fresh);
     } catch (e) {
       console.error('Room update error:', e);
       await publish(channel, 'search-failed', {});
       return res.status(500).json({ error: 'Something went wrong. Try again.' });
     } finally {
-      await kv.del(lockKey);
+      await unlockRoom(code);
     }
   };
 
@@ -66,9 +69,8 @@ export default async function handler(req, res) {
   if (req.method === 'POST' && action === 'join') {
     if (!validId(body.voterId)) return res.status(400).json({ error: 'Missing voterId' });
     const added = await addPerson(body.voterId, body.name);
-    await keepAlive();
     if (added) await publish(channel, started ? 'participants' : 'lobby-updated', {});
-    return res.status(200).json(await roomState(room, peopleKey, finishedKey, body.voterId));
+    return res.status(200).json(roomState(await getRoom(code), body.voterId));
   }
 
   // POST /api/room/{code}/answer — save one person's cravings and dietary needs
@@ -76,26 +78,21 @@ export default async function handler(req, res) {
     if (!validId(body.voterId)) return res.status(400).json({ error: 'Missing voterId' });
     if (!started) {
       await addPerson(body.voterId, body.name);
-      const existing = await kv.hget(peopleKey, body.voterId);
-      await kv.hset(peopleKey, {
-        [body.voterId]: {
-          ...existing,
-          ready: true,
-          cravings: (Array.isArray(body.cravings) ? body.cravings : []).slice(0, 8).map(c => cleanText(c, 30)).filter(Boolean),
-          text: cleanText(body.text, 60),
-          dietary: DIETARY.filter(d => Array.isArray(body.dietary) && body.dietary.includes(d)),
-        },
+      await saveRoomAnswer(code, body.voterId, {
+        ready: true,
+        cravings: (Array.isArray(body.cravings) ? body.cravings : []).slice(0, 8).map(c => cleanText(c, 30)).filter(Boolean),
+        text: cleanText(body.text, 60),
+        dietary: DIETARY.filter(d => Array.isArray(body.dietary) && body.dietary.includes(d)),
       });
-      await keepAlive();
       await publish(channel, 'lobby-updated', {});
     }
-    return res.status(200).json(await roomState(room, peopleKey, finishedKey, body.voterId));
+    return res.status(200).json(roomState(await getRoom(code), body.voterId));
   }
 
   // POST /api/room/{code}/leave — drop out of the lobby
   if (req.method === 'POST' && action === 'leave') {
     if (!started && validId(body.voterId)) {
-      await kv.hdel(peopleKey, body.voterId);
+      await removeRoomPerson(code, body.voterId);
       await publish(channel, 'lobby-updated', {});
     }
     return res.status(200).json({ ok: true });
@@ -107,7 +104,7 @@ export default async function handler(req, res) {
     if (!body.voterId || body.voterId !== room.hostVoterId) {
       return res.status(403).json({ error: 'Only the host can start' });
     }
-    const people = (await kv.hgetall(peopleKey)) || {};
+    const { people } = room;
     const answers = Object.values(people).filter(p => p.ready);
     if (Object.keys(people).length < 2) return res.status(400).json({ error: 'Wait for at least one friend to join' });
     if (!answers.length) return res.status(400).json({ error: 'Nobody has answered yet' });
@@ -125,8 +122,7 @@ export default async function handler(req, res) {
       // Started without them: drop people who never answered, so the room
       // doesn't wait on them to finish. Opening the stack adds them back.
       const missing = Object.keys(people).filter(id => !people[id].ready);
-      if (missing.length) await kv.hdel(peopleKey, ...missing);
-      await kv.set(key, { ...fresh, candidates: restaurants, widenedTo, round: 1 }, { ex: ROOM_TTL });
+      await updateRoom(code, { candidates: restaurants, widenedTo, round: 1 }, { dropPeople: missing });
       await publish(channel, 'started', {});
       return res.status(200).json({ ok: true });
     });
@@ -137,8 +133,9 @@ export default async function handler(req, res) {
   // POST /api/room/{code}/more — add another round of spots
   if (req.method === 'POST' && (action === 'choose' || action === 'more')) {
     return withRoomLock(async (fresh) => {
-      const [people, finished, votes] = await Promise.all([kv.hgetall(peopleKey), kv.hgetall(finishedKey), loadVotes(votesKey)]);
-      if (!people?.[body.voterId]) return res.status(403).json({ error: 'Join the room first' });
+      const { people, finished } = fresh;
+      const votes = tallyVotes(fresh);
+      if (!people[body.voterId]) return res.status(403).json({ error: 'Join the room first' });
       // Someone else got there first: their phone just needs to catch up
       if (fresh.chosen || body.round !== fresh.round) return res.status(200).json({ ok: true, stale: true });
       if (!allFinished(people, finished)) return res.status(409).json({ error: 'Someone is still swiping' });
@@ -146,7 +143,7 @@ export default async function handler(req, res) {
       if (action === 'choose') {
         if (!fresh.candidates.some(c => (c.id || c.name) === body.spotId)) return res.status(400).json({ error: 'Unknown spot' });
         const chosen = { spotId: body.spotId, yes: votes[body.spotId]?.yes.length || 0, total: Object.keys(people).length };
-        await kv.set(key, { ...fresh, chosen }, { ex: ROOM_TTL });
+        await updateRoom(code, { chosen });
         await publish(channel, 'chosen', {});
         return res.status(200).json({ ok: true });
       }
@@ -161,8 +158,9 @@ export default async function handler(req, res) {
         await publish(channel, 'search-failed', {});
         return res.status(422).json({ error: "That's every spot we could find nearby." });
       }
-      await kv.del(finishedKey);
-      await kv.set(key, { ...fresh, candidates: [...fresh.candidates, ...restaurants], widenedTo, round: fresh.round + 1 }, { ex: ROOM_TTL });
+      await updateRoom(code, {
+        candidates: [...fresh.candidates, ...restaurants], widenedTo, round: fresh.round + 1,
+      }, { newRound: true });
       await publish(channel, 'more-spots', {});
       return res.status(200).json({ ok: true });
     });
@@ -181,10 +179,8 @@ export default async function handler(req, res) {
 
   // GET /api/room/{code}/state — who's here, who's done, and current matches
   if (req.method === 'GET' && action === 'state') {
-    const [current, votes] = await Promise.all([
-      roomState(room, peopleKey, finishedKey, url.searchParams.get('voterId')),
-      started ? loadVotes(votesKey) : {},
-    ]);
+    const current = roomState(room, url.searchParams.get('voterId'));
+    const votes = tallyVotes(room);
     const matches = computeMatches(votes);
     return res.status(200).json({
       ...current,
@@ -198,7 +194,7 @@ export default async function handler(req, res) {
   // GET /api/room/{code}/avatars — photos by public id. Kept apart from /state
   // because they're large and /state is polled.
   if (req.method === 'GET' && action === 'avatars') {
-    return res.status(200).json({ avatars: (await kv.hgetall(avatarsKey)) || {} });
+    return res.status(200).json({ avatars: await getRoomAvatars(code) });
   }
 
   // POST /api/room/{code}/vote — record a vote
@@ -213,18 +209,14 @@ export default async function handler(req, res) {
     }
     if (await addPerson(voterId, body.name)) await publish(channel, 'participants', {});
 
-    const before = computeMatches(await loadVotes(votesKey));
-    const field = `${voterId}:${spotId}`;
-    if (action === 'vote') await kv.hset(votesKey, { [field]: vote });
-    else {
-      await kv.hdel(votesKey, field);
-      // They have a card left again, so they're no longer finished
-      if (await kv.hdel(finishedKey, voterId)) await publish(channel, 'voter-finished', {});
-    }
-    const votes = await loadVotes(votesKey);
+    const before = computeMatches(tallyVotes(room));
+    const after = action === 'vote'
+      ? await saveRoomVote(code, voterId, spotId, vote)
+      : await undoRoomVote(code, voterId, spotId);
+    if (action === 'undo' && room.finished[voterId]) await publish(channel, 'voter-finished', {});
+    const votes = tallyVotes(after);
     const matches = computeMatches(votes);
     const firstNew = matches.find(m => !before.includes(m)) || null;
-    await keepAlive();
 
     // Push real-time updates to everyone in the room
     await publish(channel, 'vote', {
@@ -243,10 +235,9 @@ export default async function handler(req, res) {
   if (req.method === 'POST' && action === 'finish') {
     if (!started || !validId(body.voterId)) return res.status(400).json({ error: 'Invalid request' });
     await addPerson(body.voterId, body.name);
-    await kv.hset(finishedKey, { [body.voterId]: 1 });
-    await keepAlive();
-
-    const [people, finished, votes] = await Promise.all([kv.hgetall(peopleKey), kv.hgetall(finishedKey), loadVotes(votesKey)]);
+    const after = await finishRoomPerson(code, body.voterId);
+    const { people, finished } = after;
+    const votes = tallyVotes(after);
     const everyoneDone = allFinished(people, finished);
     const finalMatches = computeMatches(votes);
     const closest = everyoneDone && !finalMatches.length ? closestSpot(room, votes, Object.keys(people).length) : null;
@@ -263,17 +254,16 @@ export default async function handler(req, res) {
 
 // What everyone in the room may see. Other people's voter ids and answers stay
 // on the server; pid is a random public id used to look up photos.
-async function roomState(room, peopleKey, finishedKey, voterId) {
-  const started = Array.isArray(room.candidates);
-  const [people, finished] = await Promise.all([kv.hgetall(peopleKey), started ? kv.hgetall(finishedKey) : null]);
+function roomState(room, voterId) {
+  const { people, finished } = room;
   return {
-    started,
+    started: Array.isArray(room.candidates),
     everyoneDone: allFinished(people, finished),
     isHost: !!voterId && voterId === room.hostVoterId,
-    people: Object.entries(people || {})
+    people: Object.entries(people)
       .sort(([, a], [, b]) => a.joinedAt - b.joinedAt)
       .map(([id, p]) => ({
-        pid: p.pid, name: p.name, ready: !!p.ready, finished: !!finished?.[id],
+        pid: p.pid, name: p.name, ready: !!p.ready, finished: !!finished[id],
         isHost: id === room.hostVoterId, isYou: id === voterId,
       })),
   };
@@ -289,14 +279,14 @@ function closestSpot(room, votes, total) {
 }
 
 function allFinished(people, finished) {
-  const ids = Object.keys(people || {});
-  return ids.length >= 2 && ids.every(id => finished?.[id]);
+  const ids = Object.keys(people);
+  return ids.length >= 2 && ids.every(id => finished[id]);
 }
 
-// Hash fields are "voterId:spotId" -> yes | no. Voter ids never contain a colon.
-async function loadVotes(votesKey) {
+// Vote keys are "voterId:spotId" -> yes | no. Voter ids never contain a colon.
+function tallyVotes(room) {
   const votes = {};
-  for (const [field, vote] of Object.entries((await kv.hgetall(votesKey)) || {})) {
+  for (const [field, vote] of Object.entries(room.votes)) {
     const i = field.indexOf(':');
     const spotId = field.slice(i + 1);
     votes[spotId] ||= { yes: [], no: [] };
