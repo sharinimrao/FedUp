@@ -962,6 +962,7 @@ html[data-screen="match"] .match-burst .ghost-btn { background: var(--white); }
 }
 .match-actions { display: flex; flex-direction: column; gap: 10px; margin-bottom: 1rem; }
 .match-actions .primary-btn, .match-actions .ghost-btn { margin-top: 0; }
+.match-actions .text-btn { align-self: center; }
 .match-room-code { text-align: center; font-size: 15px; font-weight: 500; }
 .match-room-code span { font-family: var(--logo); font-size: 20px; letter-spacing: 0.06em; margin-left: 4px; }
 

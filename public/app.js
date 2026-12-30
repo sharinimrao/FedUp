@@ -1429,8 +1429,7 @@ function showSessionEnd(matchIds, closest) {
       wireQuickSaveButtons(card, spot);
       card.querySelector('[data-action="directions"]').onclick = (e) => {
         e.stopPropagation();
-        const q = encodeURIComponent(`${spot.name} ${spot.address || state.group.location}`);
-        window.open(`https://www.google.com/maps/search/?api=1&query=${q}`, '_blank');
+        window.open(directionsUrl(spot), '_blank');
       };
       card.querySelector('[data-action="details"]').onclick = (e) => {
         e.stopPropagation();
@@ -1473,6 +1472,32 @@ $('#swipe-more').onclick = () => settleNoMatch('more');
 
 $('#se-restart').onclick = exitRoom;
 
+// Opens Google Maps directions. The place id pins the exact branch.
+function directionsUrl(spot) {
+  const params = new URLSearchParams({ api: '1', destination: `${spot.name}, ${spot.address || state.group.location}` });
+  if (spot.id) params.set('destination_place_id', spot.id);
+  return `https://www.google.com/maps/dir/?${params}`;
+}
+
+async function sendToGroupChat(spot) {
+  const url = directionsUrl(spot);
+  const text = [`We're going to ${spot.name}!`, spot.address].filter(Boolean).join('\n');
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: spot.name, text, url });
+      return;
+    } catch (e) {
+      if (e.name === 'AbortError') return; // closed the share sheet
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(`${text}\n${url}`);
+    toast('Copied. Paste it in your group chat.');
+  } catch (e) {
+    toast('Could not share from this browser');
+  }
+}
+
 // chosen is set when the room went with a spot that wasn't a full match
 function showMatch(spot, chosen = null) {
   const ended = state.group.sessionEndedShown;
@@ -1508,10 +1533,8 @@ function showMatch(spot, chosen = null) {
     votesEl.hidden = true;
   }
   $('#match-room-code').innerHTML = state.group.roomCode ? `Room <span>${escapeHtml(state.group.roomCode)}</span>` : '';
-  $('#match-directions').onclick = () => {
-    const q = encodeURIComponent(`${spot.name} ${spot.address || state.group.location}`);
-    window.open(`https://www.google.com/maps/search/?api=1&query=${q}`, '_blank');
-  };
+  $('#match-directions').onclick = () => window.open(directionsUrl(spot), '_blank');
+  $('#match-share').onclick = () => sendToGroupChat(spot);
   $('#match-call').onclick = () => {
     if (spot.phone) window.location.href = `tel:${spot.phone}`;
     else toast('No phone number on file');
