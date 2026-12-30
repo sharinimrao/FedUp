@@ -41,11 +41,10 @@ function wireQuickSaveButtons(root, spot) {
 
   const wire = (btn, addFn, savedLabel) => {
     if (!btn) return;
-    // Swipe cards bind drag gestures on mousedown/touchstart at the card
+    // Swipe cards bind drag gestures on pointerdown at the card
     // level — stop those from reaching the card so tapping the button
     // doesn't also start a swipe.
-    btn.addEventListener('mousedown', stopSwipe);
-    btn.addEventListener('touchstart', stopSwipe, { passive: true });
+    btn.addEventListener('pointerdown', stopSwipe);
     btn.onclick = async (e) => {
       e.stopPropagation();
       if (!state.currentUser) { toast('Log in to save places'); return; }
@@ -165,9 +164,11 @@ function show(screenId) {
   if (screenId === 'home') renderGreeting();
   $('#topbar').hidden = !TOPBAR_SCREENS.has(screenId);
   const showNav = BOTTOM_NAV_SCREENS.has(screenId);
+  const navWasShown = !$('#bottom-nav').hidden;
   $('#bottom-nav').hidden = !showNav;
   document.body.classList.toggle('has-bottom-nav', showNav);
   $$('#bottom-nav button').forEach(b => b.classList.toggle('active', b.dataset.nav === (NAV_TAB_FOR[screenId] || screenId)));
+  if (showNav) moveNavPill([...$$('#bottom-nav button')].findIndex(b => b.classList.contains('active')), navWasShown);
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
@@ -175,6 +176,69 @@ function renderGreeting() {
   const first = state.currentUser?.name?.trim().split(/\s+/)[0];
   $('#home-greeting').textContent = first ? `Hi ${first}` : '';
   $('#home-greeting').hidden = !first;
+}
+
+/* ---------- Motion ---------- */
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+// iOS only shows :active styles when the page listens for touches
+document.addEventListener('touchstart', () => {}, { passive: true });
+
+// Chips are redrawn on every tap, so find the new one by its label and pop it
+const CHIP_ROWS = '.pill-row, .dietary-row, .price-pills, .segmented';
+let tappedChip = null;
+document.addEventListener('click', (e) => {
+  const chip = e.target.closest?.('button');
+  const row = chip?.closest(CHIP_ROWS);
+  tappedChip = row && !chip.classList.contains('selected') ? { row, label: chip.textContent } : null;
+}, true);
+document.addEventListener('click', () => {
+  if (!tappedChip) return;
+  const { row, label } = tappedChip;
+  tappedChip = null;
+  const chip = [...row.children].find(b => b.textContent === label && b.classList.contains('selected'));
+  if (chip) chip.classList.add('pop');
+});
+
+function setLoading(on) { $('#loading').hidden = !on; }
+
+function moveNavPill(tab, wasShown) {
+  const nav = $('#bottom-nav');
+  const pill = $('#nav-pill');
+  const from = nav.style.getPropertyValue('--tab');
+  // Appearing with the bar: start in place instead of sliding across
+  pill.style.transition = wasShown ? '' : 'none';
+  nav.style.setProperty('--tab', tab);
+  if (!wasShown) { pill.getBoundingClientRect(); pill.style.transition = ''; }
+  else if (from !== String(tab) && !reducedMotion.matches) {
+    pill.animate([{ scale: '1 1' }, { scale: '1.25 0.84' }, { scale: '1 1' }], { duration: 280, easing: 'ease-out' });
+  }
+}
+
+function confettiBurst() {
+  if (reducedMotion.matches) return;
+  const layer = document.createElement('div');
+  layer.className = 'confetti';
+  layer.setAttribute('aria-hidden', 'true');
+  const originX = window.innerWidth / 2;
+  const originY = window.innerHeight * 0.32;
+  for (let i = 0; i < 48; i++) {
+    const piece = document.createElement('i');
+    piece.style.cssText = `left:${originX}px;top:${originY}px;background:${i % 2 ? '#D8631F' : '#FFBB33'}`;
+    layer.appendChild(piece);
+    const angle = Math.random() * Math.PI * 2;
+    const reach = 90 + Math.random() * 170;
+    const x = Math.cos(angle) * reach;
+    const y = Math.sin(angle) * reach - 60;
+    const spin = Math.random() * 720 - 360;
+    piece.animate([
+      { transform: 'translate(0, 0) scale(0.4)', opacity: 1, easing: 'cubic-bezier(0.1, 0.8, 0.4, 1)' },
+      { transform: `translate(${x}px, ${y}px) rotate(${spin}deg)`, opacity: 1, offset: 0.45, easing: 'ease-in' },
+      { transform: `translate(${x * 1.15}px, ${y + 240}px) rotate(${spin * 1.6}deg)`, opacity: 0 },
+    ], { duration: 1000, delay: 180, fill: 'both' });
+  }
+  document.body.appendChild(layer);
+  setTimeout(() => layer.remove(), 1300);
 }
 
 function toast(msg, ms = 2200) {
@@ -408,6 +472,7 @@ async function runSoloSearch() {
   const btn = $('#solo-find');
   btn.disabled = true;
   btn.querySelector('span').textContent = 'Thinking…';
+  setLoading(true);
 
   try {
     const effectiveDistance = Math.min(50, state.solo.distance + state.solo.radiusBoost);
@@ -434,6 +499,7 @@ async function runSoloSearch() {
     console.error(e);
     toast(e.message || 'Something glitched');
   } finally {
+    setLoading(false);
     btn.disabled = false;
     btn.querySelector('span').textContent = 'Find My Pick';
   }
@@ -442,6 +508,7 @@ async function runSoloSearch() {
 async function reshuffleResults() {
   const reshuffleButtons = [$('#reroll-btn'), $('#reroll-top')];
   reshuffleButtons.forEach(b => { if (b) b.disabled = true; });
+  setLoading(true);
   try {
     const effectiveDistance = Math.min(50, state.solo.distance + state.solo.radiusBoost);
     const data = await fetchRestaurants({
@@ -474,6 +541,7 @@ async function reshuffleResults() {
     console.error(e);
     toast(e.message || 'Reshuffle failed');
   } finally {
+    setLoading(false);
     reshuffleButtons.forEach(b => { if (b) b.disabled = false; });
   }
 }
@@ -829,11 +897,13 @@ function openLobby(lobby) {
   show('lobby');
 }
 
+let lobbyShown = {}; // what the lobby last drew: { code, html, ready: pid -> ready }
+
 function renderLobby({ people, isHost }) {
   const waiting = people.filter(p => !p.ready).length;
   state.group.notReady = people.filter(p => !p.ready).map(p => p.name.split(' ')[0]);
   const { searching } = state.group;
-  $('#lobby-people').innerHTML = people.map(p => {
+  const html = people.map(p => {
     const note = [p.isYou && 'you', p.isHost && 'host'].filter(Boolean).join(', ');
     return `
     <div class="friend-row">
@@ -842,6 +912,20 @@ function renderLobby({ people, isHost }) {
     </div>
   `;
   }).join('');
+  // Redraw only on a real change, so a refresh can't cut an animation short
+  const list = $('#lobby-people');
+  if (lobbyShown.html !== html || lobbyShown.code !== state.group.roomCode) {
+    const before = lobbyShown.code === state.group.roomCode ? lobbyShown.ready : null;
+    list.innerHTML = html;
+    people.forEach((p, i) => {
+      if (!before) return; // first look at this room: everyone is just there
+      if (!before.has(p.pid)) list.children[i].classList.add('row-in');
+      else if (p.ready && !before.get(p.pid)) list.children[i].querySelector('.lobby-badge').classList.add('pop');
+    });
+    lobbyShown = { code: state.group.roomCode, html, ready: new Map(people.map(p => [p.pid, p.ready])) };
+  }
+  list.hidden = searching;
+  $('#lobby-loader').hidden = !searching;
   let status;
   if (searching) status = 'Finding spots for everyone…';
   else if (people.length < 2) status = isHost ? 'Share the code. You can start once a friend joins.' : 'Waiting for friends to join.';
@@ -968,6 +1052,8 @@ async function startSwiping() {
   $('#lobby-start').disabled = true;
   $('#lobby-start').textContent = 'Searching…';
   $('#lobby-status').textContent = 'Finding spots for everyone…';
+  $('#lobby-people').hidden = true;
+  $('#lobby-loader').hidden = false;
   try {
     await roomPost('start');
     await refreshRoom();
@@ -1005,6 +1091,7 @@ function enterRoom() {
   $('#rc-code').textContent = state.group.roomCode;
   $('#swipe-controls').hidden = false;
   show('room');
+  $('#swipe-area').innerHTML = '';
   buildSwipeStack();
   refreshRoom();
   // Already connected when coming from the lobby
@@ -1013,7 +1100,6 @@ function enterRoom() {
 
 function buildSwipeStack() {
   const area = $('#swipe-area');
-  area.innerHTML = '';
   const remaining = state.group.candidates.slice(state.group.swipeIndex);
   $('#rs-progress').textContent = `${state.group.swipeIndex - state.group.roundStart}/${state.group.candidates.length - state.group.roundStart}`;
   renderSwipeProgress();
@@ -1033,12 +1119,15 @@ function buildSwipeStack() {
   }
   $('#swipe-controls').hidden = false;
   $('#swipe-undo').disabled = !state.group.lastSwipe;
-  const visible = remaining.slice(0, 3);
-  visible.reverse().forEach((spot, idx) => {
-    const reverseIdx = visible.length - 1 - idx;
-    const card = createSwipeCard(spot, reverseIdx);
-    area.appendChild(card);
+  // Keep the cards already on screen, so their photos don't reload mid-animation
+  const onScreen = new Map([...area.querySelectorAll('.swipe-card:not(.gone-left):not(.gone-right)')].map(c => [c.dataset.spot, c]));
+  const cards = remaining.slice(0, 3).map((spot, pos) => {
+    const card = onScreen.get(spot.id || spot.name) || createSwipeCard(spot);
+    card.className = `swipe-card${pos ? ` stacked-${pos}` : ''}`;
+    card.style.transform = '';
+    return card;
   });
+  area.replaceChildren(...cards.reverse());
 }
 
 function renderSwipeProgress() {
@@ -1103,9 +1192,9 @@ async function postFinish() {
   } catch (e) { console.error(e); }
 }
 
-function createSwipeCard(spot, stackPos) {
+function createSwipeCard(spot) {
   const card = document.createElement('div');
-  card.className = 'swipe-card' + (stackPos === 1 ? ' stacked-1' : stackPos === 2 ? ' stacked-2' : '');
+  card.dataset.spot = spot.id || spot.name;
   const curatedLabel = state.group.roomCode ? 'Curated for the Group' : 'Curated for You';
   const dietaryTag = getDietaryPrefs().values().next().value;
   const friend = spot.sourceFriend;
@@ -1132,57 +1221,75 @@ function createSwipeCard(spot, stackPos) {
     <div class="swipe-overlay no">NOPE</div>
   `;
   wireQuickSaveButtons(card, spot);
-  if (stackPos === 0) attachSwipe(card, spot);
+  attachSwipe(card, spot);
   return card;
 }
 
+const SWIPE_PAST = 100; // px
+const MAX_TILT = 12; // degrees
+const FLY_MS = 240; // matches the .swipe-card transition
+
 function attachSwipe(card, spot) {
-  let startX = 0, startY = 0, dx = 0, dy = 0, isDragging = false;
+  let drag = null; // { id, x, y, dx, dy, moved }
+  const yes = card.querySelector('.swipe-overlay.yes');
+  const no = card.querySelector('.swipe-overlay.no');
 
-  const onStart = (clientX, clientY) => {
-    startX = clientX;
-    startY = clientY;
-    isDragging = true;
-    card.classList.add('dragging');
-  };
-
-  const onMove = (clientX, clientY) => {
-    if (!isDragging) return;
-    dx = clientX - startX;
-    dy = clientY - startY;
-    const rot = dx / 20;
-    card.style.transform = `translate(${dx}px, ${dy}px) rotate(${rot}deg)`;
-    const yesOv = card.querySelector('.swipe-overlay.yes');
-    const noOv = card.querySelector('.swipe-overlay.no');
-    yesOv.style.opacity = dx > 30 ? Math.min(1, (dx - 30) / 80) : 0;
-    noOv.style.opacity = dx < -30 ? Math.min(1, (-dx - 30) / 80) : 0;
-  };
-
-  const onEnd = () => {
-    if (!isDragging) return;
-    isDragging = false;
+  const settle = () => {
+    drag = null;
     card.classList.remove('dragging');
-    if (Math.abs(dx) > 100) {
-      const direction = dx > 0 ? 'right' : 'left';
-      doSwipe(card, spot, direction);
-    } else {
-      card.style.transform = '';
-      card.querySelector('.swipe-overlay.yes').style.opacity = 0;
-      card.querySelector('.swipe-overlay.no').style.opacity = 0;
-    }
-    dx = 0; dy = 0;
+    card.style.transform = '';
+    yes.style.opacity = no.style.opacity = '';
   };
 
-  card.addEventListener('touchstart', e => onStart(e.touches[0].clientX, e.touches[0].clientY), { passive: true });
-  card.addEventListener('touchmove', e => onMove(e.touches[0].clientX, e.touches[0].clientY), { passive: true });
-  card.addEventListener('touchend', onEnd);
-  card.addEventListener('mousedown', e => onStart(e.clientX, e.clientY));
-  window.addEventListener('mousemove', e => { if (isDragging) onMove(e.clientX, e.clientY); });
-  window.addEventListener('mouseup', onEnd);
+  card.addEventListener('pointerdown', (e) => {
+    if (drag || !e.isPrimary || e.button !== 0 || card !== topCard()) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0, moved: false };
+  });
+  card.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== drag?.id) return;
+    drag.dx = e.clientX - drag.x;
+    drag.dy = e.clientY - drag.y;
+    if (!drag.moved) {
+      if (Math.hypot(drag.dx, drag.dy) < 6) return; // still a tap
+      drag.moved = true;
+      card.setPointerCapture(e.pointerId);
+      card.classList.add('dragging');
+    }
+    const tilt = reducedMotion.matches ? 0 : Math.max(-MAX_TILT, Math.min(MAX_TILT, drag.dx / 12));
+    card.style.transform = `translate(${drag.dx}px, ${drag.dy}px) rotate(${tilt}deg)`;
+    yes.style.opacity = Math.max(0, Math.min(1, (drag.dx - 20) / (SWIPE_PAST - 20)));
+    no.style.opacity = Math.max(0, Math.min(1, (-drag.dx - 20) / (SWIPE_PAST - 20)));
+  });
+  card.addEventListener('pointerup', (e) => {
+    if (e.pointerId !== drag?.id) return;
+    const { dx, dy } = drag;
+    // The Like or Pass button may have sent this card off mid-drag
+    const swiped = Math.abs(dx) > SWIPE_PAST && card === topCard();
+    settle();
+    if (swiped) {
+      card.style.setProperty('--dy', `${dy}px`);
+      doSwipe(card, spot, dx > 0 ? 'right' : 'left');
+    }
+  });
+  // The browser took over, e.g. to scroll the page. Never counts as a vote.
+  card.addEventListener('pointercancel', (e) => { if (e.pointerId === drag?.id) settle(); });
+  card.addEventListener('dragstart', (e) => e.preventDefault()); // photos and links
+}
+
+// The card you can swipe, or null while the last one is still flying off
+function topCard() {
+  const area = $('#swipe-area');
+  if (area.querySelector('.gone-left, .gone-right')) return null;
+  return area.querySelector('.swipe-card:not(.stacked-1):not(.stacked-2)');
 }
 
 function doSwipe(card, spot, direction) {
   card.classList.add(direction === 'right' ? 'gone-right' : 'gone-left');
+  // The cards behind step up while this one leaves
+  const next = $('#swipe-area .stacked-1');
+  const afterNext = $('#swipe-area .stacked-2');
+  if (next) next.classList.remove('stacked-1');
+  if (afterNext) afterNext.classList.replace('stacked-2', 'stacked-1');
   const vote = direction === 'right' ? 'yes' : 'no';
   const spotId = spot.id || spot.name;
   state.group.myVotes[spotId] = vote;
@@ -1194,7 +1301,7 @@ function doSwipe(card, spot, direction) {
     state.group.swipeIndex++;
     state.group.lastSwipe = { spotId, vote };
     buildSwipeStack();
-  }, 250);
+  }, reducedMotion.matches ? 0 : FLY_MS);
 }
 
 function undoSwipe() {
@@ -1211,13 +1318,13 @@ function undoSwipe() {
 $('#swipe-undo').onclick = undoSwipe;
 
 $('#swipe-yes').onclick = () => {
-  const card = $('#swipe-area .swipe-card:not(.stacked-1):not(.stacked-2):not(.gone-left):not(.gone-right)');
+  const card = topCard();
   if (!card) return;
   const spot = state.group.candidates[state.group.swipeIndex];
   if (spot) doSwipe(card, spot, 'right');
 };
 $('#swipe-no').onclick = () => {
-  const card = $('#swipe-area .swipe-card:not(.stacked-1):not(.stacked-2):not(.gone-left):not(.gone-right)');
+  const card = topCard();
   if (!card) return;
   const spot = state.group.candidates[state.group.swipeIndex];
   if (spot) doSwipe(card, spot, 'left');
@@ -1485,6 +1592,7 @@ function showSessionEnd(matchIds, closest) {
 
 function renderNoMatchActions() {
   const { searching, closestId } = state.group;
+  $('#more-loader').hidden = !searching;
   $('#go-with-it').hidden = !closestId;
   $('#go-with-it').disabled = searching;
   $('#swipe-more').disabled = searching;
@@ -1583,7 +1691,11 @@ function showMatch(spot, chosen = null) {
   recents.unshift({ name: spot.name, cuisine: spot.cuisine, when: Date.now() });
   state.recents = recents;
   localStorage.setItem('forknife:recents', JSON.stringify(recents));
+  // Details opened from the final list aren't a new match
+  const celebrate = !!chosen || !ended;
+  $('#screen-match').classList.toggle('celebrate', celebrate);
   show('match');
+  if (celebrate) confettiBurst();
 }
 
 $('#match-keep-swiping').onclick = () => {

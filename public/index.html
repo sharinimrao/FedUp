@@ -352,6 +352,7 @@
     </div>
     <h2 class="page-title">Who's in</h2>
     <p class="page-sub" id="lobby-status" aria-live="polite"></p>
+    <div class="inline-loader" id="lobby-loader" hidden><div class="loader-art" aria-hidden="true"><img class="loader-fork" src="assets/spaghetti.png" alt="" /><img class="loader-plate" src="assets/spaghetti.png" alt="" /></div><p>Asking around…</p></div>
     <div id="lobby-people"></div>
     <button class="text-btn" id="lobby-edit">Change my answers</button>
     <button class="primary-btn" id="lobby-start" hidden>Start swiping</button>
@@ -379,7 +380,7 @@
     </div>
 
     <div class="swipe-area" id="swipe-area">
-      <div class="swipe-loading">Fed Upping…</div>
+      <div class="swipe-loading"><div class="loader-art" aria-hidden="true"><img class="loader-fork" src="assets/spaghetti.png" alt="" /><img class="loader-plate" src="assets/spaghetti.png" alt="" /></div><p>Asking around…</p></div>
     </div>
 
     <div class="swipe-controls" id="swipe-controls" hidden>
@@ -401,6 +402,7 @@
       <p class="results-sub" id="se-sub">Places you all agreed on. Pick one together.</p>
       <div id="session-matches-list"></div>
       <div class="no-match-actions" id="no-match-actions" hidden>
+        <div class="inline-loader" id="more-loader" hidden><div class="loader-art" aria-hidden="true"><img class="loader-fork" src="assets/spaghetti.png" alt="" /><img class="loader-plate" src="assets/spaghetti.png" alt="" /></div><p>Asking around…</p></div>
         <button class="primary-btn" id="go-with-it">Go with it</button>
         <button class="ghost-btn" id="swipe-more">Swipe 6 more</button>
       </div>
@@ -410,6 +412,7 @@
 
   <section class="screen" id="screen-match">
     <div class="match-burst">
+      <img class="match-mascot" src="assets/spaghetti.png" width="348" height="220" alt="" />
       <div class="title-row">
         <button class="back-btn" id="match-back" aria-label="Back"><svg class="icon icon-md"><use href="#i-back"></use></svg></button>
         <h2 class="screen-title inline" id="match-heading">It's a Match!</h2>
@@ -540,7 +543,10 @@
 
 </main>
 
+<div class="loading-screen" id="loading" role="status" hidden><div class="loader-art" aria-hidden="true"><img class="loader-fork" src="assets/spaghetti.png" alt="" /><img class="loader-plate" src="assets/spaghetti.png" alt="" /></div><p>Asking around…</p></div>
+
 <nav class="bottom-nav" id="bottom-nav" hidden>
+  <span class="nav-pill" id="nav-pill" aria-hidden="true"></span>
   <button data-nav="home" aria-label="Home">
     <svg class="icon icon-md"><use href="#i-fork-spoon"></use></svg>
   </button>
