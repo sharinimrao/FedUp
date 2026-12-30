@@ -240,13 +240,14 @@ export function buildGroupQueries(answers) {
 
 // One candidate list for a whole room. Takes the best place from each craving
 // in turn, so one highly rated cuisine can't fill the entire stack.
-export async function searchForGroup(req, { coords, price, distance, answers, count = 10 }) {
+export async function searchForGroup(req, { coords, price, distance, answers, count = 10, excludeIds = [], minimum = 1 }) {
   if (!GOOGLE_KEY) throw new Error('Server missing GOOGLE_PLACES_API_KEY');
   const { cravings, queries, fallback } = buildGroupQueries(answers);
   const priceRange = PRICE_MAP[price] || PRICE_MAP['$$'];
   const personalization = await fetchPersonalizationSignals(req);
   const params = { cuisines: cravings, price };
 
+  const picked = new Map();
   const run = async (terms, miles) => {
     const lists = await Promise.all(terms.map(query => searchPlaces({
       lat: coords.lat, lng: coords.lng, radiusMeters: Math.min(50000, miles * 1609),
@@ -254,30 +255,29 @@ export async function searchForGroup(req, { coords, price, distance, answers, co
     })));
     const ranked = lists.map(list => list
       .map(p => ({ ...p, _distance: p.location ? distanceMiles(coords.lat, coords.lng, p.location.latitude, p.location.longitude) : 999 }))
-      .filter(p => p._distance <= miles && !personalization.beenThereNames.has((p.displayName?.text || '').toLowerCase()))
+      .filter(p => p._distance <= miles && !excludeIds.includes(p.id) && !personalization.beenThereNames.has((p.displayName?.text || '').toLowerCase()))
       .sort((a, b) => scorePlace(b, personalization) - scorePlace(a, personalization)));
-    const picked = new Map();
     while (picked.size < count && ranked.some(list => list.length)) {
       for (const list of ranked) {
         while (list.length && picked.has(list[0].id)) list.shift();
         if (list.length && picked.size < count) { const p = list.shift(); picked.set(p.id, p); }
       }
     }
-    return [...picked.values()];
   };
 
-  // If cravings turn up nothing, relax them, then the distance. Dietary needs
-  // stay in every query and the budget never changes.
+  // If cravings don't turn up enough, relax them, then the distance. Dietary
+  // needs stay in every query and the budget never changes.
   let miles = distance;
-  let places = await run(queries, miles);
-  if (!places.length && cravings.length) places = await run([fallback], miles);
-  if (!places.length) {
+  await run(queries, miles);
+  if (picked.size < minimum && cravings.length) await run([fallback], miles);
+  if (picked.size < minimum) {
     miles = Math.min(30, Math.max(10, distance * 2));
-    places = await run([...new Set([...queries, fallback])], miles);
+    await run([...new Set([...queries, fallback])], miles);
   }
+  const places = [...picked.values()];
   return {
     restaurants: places.map(p => ({ ...formatRestaurant(p, params, personalization), distance: p._distance })),
-    widenedTo: places.length && miles > distance ? miles : null,
+    widenedTo: places.some(p => p._distance > distance) ? miles : null,
   };
 }
 

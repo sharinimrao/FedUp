@@ -134,6 +134,9 @@ const state = {
     pusherClient: null,
     channel: null,
     avatars: {}, // public id -> photo, for this room
+    round: 1, // goes up each time the room swipes "6 more"
+    roundStart: 0, // where this round begins in candidates
+    chosenShown: false,
     lastSwipe: null, // { spotId, vote }, what Undo takes back
     seenMatches: new Set(), // so "Next Match" doesn't reopen the same one
     pollInterval: null,
@@ -758,6 +761,9 @@ function startNewRoom(code) {
     tallyBySpot: {},
     avatars: {},
     lastSwipe: null,
+    round: 1,
+    roundStart: 0,
+    chosenShown: false,
     seenMatches: new Set(),
     searching: false,
     answers: { cravings: new Set(), text: '', dietary: new Set(getDietaryPrefs()), sent: false },
@@ -847,7 +853,7 @@ function renderLobby({ people, isHost }) {
 // on room events, on the polling fallback, and when a phone wakes up.
 async function refreshRoom() {
   const code = state.group.roomCode;
-  const inRoom = () => code && code === state.group.roomCode && (beforeSwiping() || ['room', 'match'].includes(document.documentElement.dataset.screen));
+  const inRoom = () => code && code === state.group.roomCode && (beforeSwiping() || ['room', 'match', 'session-end'].includes(document.documentElement.dataset.screen));
   if (!inRoom()) return;
   try {
     const r = await fetch(`/api/room/${code}/state?voterId=${encodeURIComponent(state.group.voterId)}`);
@@ -857,9 +863,11 @@ async function refreshRoom() {
     if (!beforeSwiping()) {
       renderFriends(data.people);
       loadAvatars(data.people);
+      if (data.chosen) { showChosen(data.chosen); return; }
+      if (data.round > state.group.round) { await loadMoreSpots(); return; }
       if (data.everyoneDone && state.group.markedFinished) {
         // Covers polling, and phones that were asleep when the event went out
-        if (!state.group.sessionEndedShown) showSessionEnd(data.matches);
+        if (!state.group.sessionEndedShown) showSessionEnd(data.matches, data.closest);
         return;
       }
       applyMatches(data.matches);
@@ -884,6 +892,7 @@ async function loadStack() {
     state.group.candidates = room.candidates;
     state.group.location = room.location;
     state.group.swipeIndex = 0;
+    state.group.round = room.round;
     enterRoom();
     if (room.widenedTo) toast(`Not much nearby, so we looked up to ${room.widenedTo} mi`, 3500);
   } catch (e) {
@@ -893,8 +902,43 @@ async function loadStack() {
   }
 }
 
+// Someone tapped "Swipe 6 more": carry on from the first new card
+async function loadMoreSpots() {
+  if (loadingStack) return;
+  loadingStack = true;
+  try {
+    const code = state.group.roomCode;
+    const r = await fetch(`/api/room/${code}`);
+    if (!r.ok || code !== state.group.roomCode) return;
+    const room = await r.json();
+    if (room.round <= state.group.round) return;
+    const start = state.group.candidates.length;
+    Object.assign(state.group, {
+      candidates: room.candidates, round: room.round, roundStart: start, swipeIndex: start,
+      searching: false, markedFinished: false, sessionEndedShown: false, lastSwipe: null,
+    });
+    state.lastMatch = null;
+    $('#swipe-controls').hidden = false;
+    show('room');
+    buildSwipeStack();
+    refreshRoom();
+    if (room.widenedTo) toast(`Looked up to ${room.widenedTo} mi for these`, 3500);
+  } catch (e) { console.error(e); } finally {
+    loadingStack = false;
+  }
+}
+
+function showChosen(chosen) {
+  if (state.group.chosenShown) return;
+  const spot = state.group.candidates.find(c => (c.id || c.name) === chosen.spotId);
+  if (!spot) { loadMoreSpots(); return; }
+  state.group.chosenShown = true;
+  showMatch(spot, chosen);
+}
+
 function setSearching(on) {
   state.group.searching = on;
+  renderNoMatchActions();
   return refreshRoom();
 }
 
@@ -960,7 +1004,7 @@ function buildSwipeStack() {
   const area = $('#swipe-area');
   area.innerHTML = '';
   const remaining = state.group.candidates.slice(state.group.swipeIndex);
-  $('#rs-progress').textContent = `${state.group.swipeIndex}/${state.group.candidates.length}`;
+  $('#rs-progress').textContent = `${state.group.swipeIndex - state.group.roundStart}/${state.group.candidates.length - state.group.roundStart}`;
   renderSwipeProgress();
   if (remaining.length === 0) {
     area.innerHTML = `<div class="swipe-loading"><p>You've swiped them all. Waiting on the others…</p>${state.group.lastSwipe ? '<button type="button" class="text-btn">Undo last swipe</button>' : ''}</div>`;
@@ -986,12 +1030,13 @@ function buildSwipeStack() {
 
 function renderSwipeProgress() {
   const bar = $('#swipe-progress');
-  const total = state.group.candidates.length;
+  const total = state.group.candidates.length - state.group.roundStart;
+  const done = state.group.swipeIndex - state.group.roundStart;
   bar.hidden = !total;
   if (!total) return;
   bar.setAttribute('aria-valuemax', total);
-  bar.setAttribute('aria-valuenow', state.group.swipeIndex);
-  bar.firstElementChild.style.width = `${(state.group.swipeIndex / total) * 100}%`;
+  bar.setAttribute('aria-valuenow', done);
+  bar.firstElementChild.style.width = `${(done / total) * 100}%`;
 }
 
 // Votes, undos and finishes go out one at a time and in order, so an undo can
@@ -1005,6 +1050,7 @@ function queueRoomPost(action, body) {
 }
 
 async function postFinish() {
+  const { round } = state.group;
   try {
     const data = await queueRoomPost('finish');
     // If we're the last one done, the server will publish a session-ended event
@@ -1012,8 +1058,8 @@ async function postFinish() {
     if (data.everyoneDone && data.finalMatches) {
       // Small delay so the server event arrives first if it's going to
       setTimeout(() => {
-        if (!state.group.sessionEndedShown) {
-          showSessionEnd(data.finalMatches);
+        if (!state.group.sessionEndedShown && round === state.group.round && !state.group.chosenShown) {
+          showSessionEnd(data.finalMatches, data.closest);
         }
       }, 800);
     }
@@ -1204,8 +1250,11 @@ async function connectToRoom() {
 
   channel.bind('session-ended', (data) => {
     if (state.group.sessionEndedShown) return;
-    showSessionEnd(data.matches || []);
+    showSessionEnd(data.matches || [], data.closest);
   });
+
+  channel.bind('chosen', refreshRoom);
+  channel.bind('more-spots', refreshRoom);
 
   channel.bind('pusher:subscription_error', (err) => {
     console.error('Pusher subscription error:', err);
@@ -1324,8 +1373,9 @@ function disconnectRoom() {
   }
 }
 
-function showSessionEnd(matchIds) {
+function showSessionEnd(matchIds, closest) {
   state.group.sessionEndedShown = true;
+  state.group.searching = false;
   const matchSpots = (matchIds || [])
     .map(id => state.group.candidates.find(c => (c.id || c.name) === id))
     .filter(Boolean);
@@ -1336,14 +1386,25 @@ function showSessionEnd(matchIds) {
   list.innerHTML = '';
 
   if (matchSpots.length === 0) {
-    title.textContent = 'No overlap.';
-    sub.textContent = "You all had different tastes. Time to compromise — or try again.";
-    list.innerHTML = `
-      <div class="no-matches-state">
-        <div class="icon">${foodIcon('icon-xl')}</div>
-        <div>Nobody agreed on anything. Maybe expand the cuisines next time?</div>
-      </div>
-    `;
+    const spot = closest && state.group.candidates.find(c => (c.id || c.name) === closest.spotId);
+    title.textContent = 'No perfect match';
+    sub.textContent = spot ? 'But this one came closest.' : 'Nobody liked any of these. Try a few more?';
+    state.group.closestId = spot ? closest.spotId : null;
+    if (spot) {
+      const photo = placePhotoUrl(spot);
+      const hours = hoursInfo(spot);
+      const facts = [spot.cuisine, spot.priceLevel || '$$', distanceText(spot)].filter(Boolean).map(escapeHtml).join(' · ');
+      list.innerHTML = `
+        <div class="closest-card">
+          <div class="closest-image">${photo ? `<img class="place-photo" src="${photo}" alt="${escapeHtml(spot.name)}" />` : foodIcon('icon-xl')}</div>
+          <span class="closest-votes">${closest.yes} of ${closest.total} liked it</span>
+          <div class="sc-name">${escapeHtml(spot.name)}</div>
+          <div class="smc-meta">${facts}</div>
+          ${hours ? `<div class="smc-meta">${hours.text}</div>` : ''}
+        </div>`;
+    } else {
+      list.innerHTML = `<div class="no-matches-state"><div class="icon">${foodIcon('icon-xl')}</div></div>`;
+    }
   } else {
     if (matchSpots.length === 1) {
       title.textContent = 'One match.';
@@ -1378,12 +1439,46 @@ function showSessionEnd(matchIds) {
       list.appendChild(card);
     });
   }
+  $('#no-match-actions').hidden = matchSpots.length > 0;
+  renderNoMatchActions();
   show('session-end');
 }
 
+function renderNoMatchActions() {
+  const { searching, closestId } = state.group;
+  $('#go-with-it').hidden = !closestId;
+  $('#go-with-it').disabled = searching;
+  $('#swipe-more').disabled = searching;
+  $('#swipe-more').textContent = searching ? 'Finding more…' : 'Swipe 6 more';
+}
+
+// Either choice applies to the whole room
+async function settleNoMatch(action, body) {
+  const { round } = state.group;
+  state.group.searching = action === 'more';
+  renderNoMatchActions();
+  $('#go-with-it').disabled = $('#swipe-more').disabled = true;
+  try {
+    const result = await roomPost(action, { round, ...body });
+    await refreshRoom();
+    // Someone else's search is already running; don't stay stuck if it fails
+    if (result.searching) setTimeout(() => { if (round === state.group.round) setSearching(false); }, 10000);
+  } catch (e) {
+    toast(e.message, 3500);
+    setSearching(false);
+  }
+}
+$('#go-with-it').onclick = () => settleNoMatch('choose', { spotId: state.group.closestId });
+$('#swipe-more').onclick = () => settleNoMatch('more');
+
 $('#se-restart').onclick = exitRoom;
 
-function showMatch(spot) {
+// chosen is set when the room went with a spot that wasn't a full match
+function showMatch(spot, chosen = null) {
+  const ended = state.group.sessionEndedShown;
+  $('#match-heading').textContent = chosen ? "It's decided!" : "It's a Match!";
+  $('#match-back').hidden = !!chosen;
+  $('#match-keep-swiping').hidden = !!chosen || ended;
   state.lastMatch = spot;
   state.group.seenMatches.add(spot.id || spot.name);
   // Don't disconnect — user might want to keep swiping for more matches
@@ -1403,7 +1498,10 @@ function showMatch(spot) {
   wireQuickSaveButtons(matchQuickSave, spot);
   const tally = state.group.tallyBySpot && state.group.tallyBySpot[spot.id || spot.name];
   const votesEl = $('#match-votes');
-  if (typeof tally === 'number' && tally > 0) {
+  if (chosen) {
+    votesEl.hidden = false;
+    votesEl.textContent = `${chosen.yes} of ${chosen.total} liked it`;
+  } else if (typeof tally === 'number' && tally > 0) {
     votesEl.hidden = false;
     votesEl.textContent = `${tally} Vote${tally === 1 ? '' : 's'}`;
   } else {
@@ -1462,7 +1560,7 @@ $('#lobby-back').onclick = leaveLobby;
 // leaving the match screen shouldn't drop the live room connection.
 $('#match-back').onclick = () => {
   state.lastMatch = null;
-  show('room');
+  show(state.group.sessionEndedShown ? 'session-end' : 'room');
 };
 
 /* ---------- Onboarding / Login ----------

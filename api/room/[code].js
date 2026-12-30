@@ -4,6 +4,7 @@ import { searchForGroup } from '../restaurants.js';
 import { getSessionAvatar } from '../_auth.js';
 
 const ROOM_TTL = 3600;
+const MORE_SPOTS = 6;
 const DIETARY = ['Gluten-Free', 'Vegetarian'];
 const validId = (id) => /^[\w-]{1,40}$/.test(id || '');
 const cleanText = (s, max) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -44,6 +45,22 @@ export default async function handler(req, res) {
   const channel = `presence-room-${room.code}`;
   const started = Array.isArray(room.candidates);
   const body = req.method === 'POST' ? (typeof req.body === 'string' ? JSON.parse(req.body) : req.body) || {} : {};
+
+  // One change to the room at a time, always from its latest state, so a double
+  // tap can't run (and pay for) a search twice.
+  const withRoomLock = async (change) => {
+    const lockKey = `${key}:lock`;
+    if (!(await kv.set(lockKey, 1, { nx: true, ex: 60 }))) return res.status(202).json({ ok: true, searching: true });
+    try {
+      return await change(await kv.get(key));
+    } catch (e) {
+      console.error('Room update error:', e);
+      await publish(channel, 'search-failed', {});
+      return res.status(500).json({ error: 'Something went wrong. Try again.' });
+    } finally {
+      await kv.del(lockKey);
+    }
+  };
 
   // POST /api/room/{code}/join — enter the lobby (safe to repeat)
   if (req.method === 'POST' && action === 'join') {
@@ -95,13 +112,11 @@ export default async function handler(req, res) {
     if (Object.keys(people).length < 2) return res.status(400).json({ error: 'Wait for at least one friend to join' });
     if (!answers.length) return res.status(400).json({ error: 'Nobody has answered yet' });
 
-    // A double tap must not run (and pay for) the search twice
-    const lockKey = `${key}:starting`;
-    if (!(await kv.set(lockKey, 1, { nx: true, ex: 60 }))) return res.status(202).json({ ok: true, searching: true });
-    try {
+    return withRoomLock(async (fresh) => {
+      if (Array.isArray(fresh.candidates)) return res.status(200).json({ ok: true });
       await publish(channel, 'searching', {});
       const { restaurants, widenedTo } = await searchForGroup(req, {
-        coords: room.coords, price: room.price, distance: room.distance, answers,
+        coords: fresh.coords, price: fresh.price, distance: fresh.distance, answers,
       });
       if (!restaurants.length) {
         await publish(channel, 'search-failed', {});
@@ -111,18 +126,46 @@ export default async function handler(req, res) {
       // doesn't wait on them to finish. Opening the stack adds them back.
       const missing = Object.keys(people).filter(id => !people[id].ready);
       if (missing.length) await kv.hdel(peopleKey, ...missing);
-      room.candidates = restaurants;
-      room.widenedTo = widenedTo;
-      await kv.set(key, room, { ex: ROOM_TTL });
+      await kv.set(key, { ...fresh, candidates: restaurants, widenedTo, round: 1 }, { ex: ROOM_TTL });
       await publish(channel, 'started', {});
       return res.status(200).json({ ok: true });
-    } catch (e) {
-      console.error('Room start error:', e);
-      await publish(channel, 'search-failed', {});
-      return res.status(500).json({ error: 'Search failed. Try again.' });
-    } finally {
-      await kv.del(lockKey);
-    }
+    });
+  }
+
+  // After a round with no match, anyone in the room can settle it for everyone.
+  // POST /api/room/{code}/choose — go with a spot anyway
+  // POST /api/room/{code}/more — add another round of spots
+  if (req.method === 'POST' && (action === 'choose' || action === 'more')) {
+    return withRoomLock(async (fresh) => {
+      const [people, finished, votes] = await Promise.all([kv.hgetall(peopleKey), kv.hgetall(finishedKey), loadVotes(votesKey)]);
+      if (!people?.[body.voterId]) return res.status(403).json({ error: 'Join the room first' });
+      // Someone else got there first: their phone just needs to catch up
+      if (fresh.chosen || body.round !== fresh.round) return res.status(200).json({ ok: true, stale: true });
+      if (!allFinished(people, finished)) return res.status(409).json({ error: 'Someone is still swiping' });
+
+      if (action === 'choose') {
+        if (!fresh.candidates.some(c => (c.id || c.name) === body.spotId)) return res.status(400).json({ error: 'Unknown spot' });
+        const chosen = { spotId: body.spotId, yes: votes[body.spotId]?.yes.length || 0, total: Object.keys(people).length };
+        await kv.set(key, { ...fresh, chosen }, { ex: ROOM_TTL });
+        await publish(channel, 'chosen', {});
+        return res.status(200).json({ ok: true });
+      }
+
+      await publish(channel, 'searching', {});
+      const { restaurants, widenedTo } = await searchForGroup(req, {
+        coords: fresh.coords, price: fresh.price, distance: fresh.distance,
+        answers: Object.values(people).filter(p => p.ready),
+        count: MORE_SPOTS, minimum: MORE_SPOTS, excludeIds: fresh.candidates.map(c => c.id),
+      });
+      if (!restaurants.length) {
+        await publish(channel, 'search-failed', {});
+        return res.status(422).json({ error: "That's every spot we could find nearby." });
+      }
+      await kv.del(finishedKey);
+      await kv.set(key, { ...fresh, candidates: [...fresh.candidates, ...restaurants], widenedTo, round: fresh.round + 1 }, { ex: ROOM_TTL });
+      await publish(channel, 'more-spots', {});
+      return res.status(200).json({ ok: true });
+    });
   }
 
   // GET /api/room/{code} — the candidate stack
@@ -130,6 +173,7 @@ export default async function handler(req, res) {
     return res.status(200).json({
       candidates: room.candidates || [],
       widenedTo: room.widenedTo || null,
+      round: room.round || 1,
       code: room.code,
       location: room.location,
     });
@@ -141,7 +185,14 @@ export default async function handler(req, res) {
       roomState(room, peopleKey, finishedKey, url.searchParams.get('voterId')),
       started ? loadVotes(votesKey) : {},
     ]);
-    return res.status(200).json({ ...current, matches: computeMatches(votes) });
+    const matches = computeMatches(votes);
+    return res.status(200).json({
+      ...current,
+      matches,
+      closest: current.everyoneDone && !matches.length ? closestSpot(room, votes, current.people.length) : null,
+      round: room.round || 1,
+      chosen: room.chosen || null,
+    });
   }
 
   // GET /api/room/{code}/avatars — photos by public id. Kept apart from /state
@@ -198,12 +249,13 @@ export default async function handler(req, res) {
     const [people, finished, votes] = await Promise.all([kv.hgetall(peopleKey), kv.hgetall(finishedKey), loadVotes(votesKey)]);
     const everyoneDone = allFinished(people, finished);
     const finalMatches = computeMatches(votes);
+    const closest = everyoneDone && !finalMatches.length ? closestSpot(room, votes, Object.keys(people).length) : null;
 
     await publish(channel, 'voter-finished', {});
     // If everyone is done swiping, fire the session-ended event
-    if (everyoneDone) await publish(channel, 'session-ended', { matches: finalMatches });
+    if (everyoneDone) await publish(channel, 'session-ended', { matches: finalMatches, closest });
 
-    return res.status(200).json({ ok: true, everyoneDone, finalMatches });
+    return res.status(200).json({ ok: true, everyoneDone, finalMatches, closest });
   }
 
   return res.status(404).json({ error: 'Not found' });
@@ -225,6 +277,15 @@ async function roomState(room, peopleKey, finishedKey, voterId) {
         isHost: id === room.hostVoterId, isYou: id === voterId,
       })),
   };
+}
+
+// The spot most people liked when nothing was unanimous. Ties go to the one with
+// fewer passes, then to the better-ranked spot.
+function closestSpot(room, votes, total) {
+  const best = room.candidates
+    .map(c => ({ spotId: c.id || c.name, yes: votes[c.id || c.name]?.yes.length || 0, no: votes[c.id || c.name]?.no.length || 0 }))
+    .sort((a, b) => b.yes - a.yes || a.no - b.no)[0];
+  return best?.yes ? { spotId: best.spotId, yes: best.yes, total } : null;
 }
 
 function allFinished(people, finished) {
