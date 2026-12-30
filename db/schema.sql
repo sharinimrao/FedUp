@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS rooms (
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;
 
+-- Google place id, for photos. NULL = not looked up yet, empty = no match
+ALTER TABLE been_there ADD COLUMN IF NOT EXISTS place_id TEXT;
+ALTER TABLE wish_list ADD COLUMN IF NOT EXISTS place_id TEXT;
+
 CREATE INDEX IF NOT EXISTS been_there_user_idx ON been_there(user_id);
 CREATE INDEX IF NOT EXISTS wish_list_user_idx ON wish_list(user_id);
 CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);

@@ -1074,6 +1074,8 @@ html[data-screen="match"] .match-burst .ghost-btn { background: var(--white); }
   justify-content: center;
   flex-shrink: 0;
 }
+.saved-item-icon { position: relative; overflow: hidden; }
+.saved-item-icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .saved-item-icon svg { width: 32px; height: 32px; }
 .saved-item-body { flex: 1; min-width: 0; }
 .saved-item-name { font-weight: 600; font-size: 16px; line-height: 1.25; }

@@ -9,7 +9,7 @@ export default async function handler(req, res) {
 
     if (req.method === 'GET') {
       const { rows } = await sql`
-        SELECT id, restaurant_name AS name, cuisine, price AS "priceLevel", city AS neighborhood, added_at
+        SELECT id, restaurant_name AS name, cuisine, price AS "priceLevel", city AS neighborhood, place_id AS "placeId", added_at
         FROM wish_list WHERE user_id = ${user.id} ORDER BY added_at DESC
       `;
       return res.status(200).json({ places: rows });
@@ -19,12 +19,13 @@ export default async function handler(req, res) {
       const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
       const name = (body.name || '').trim();
       if (!name) return res.status(400).json({ error: 'Missing restaurant name' });
+      const placeId = /^[\w-]{1,300}$/.test(body.id || '') ? body.id : null; // Google's id, for the photo
 
       const { rows } = await sql`
-        INSERT INTO wish_list (user_id, restaurant_name, cuisine, price, city)
-        VALUES (${user.id}, ${name}, ${body.cuisine || null}, ${body.priceLevel || null}, ${body.neighborhood || null})
-        ON CONFLICT (user_id, restaurant_name) DO UPDATE SET added_at = wish_list.added_at
-        RETURNING id, restaurant_name AS name, cuisine, price AS "priceLevel", city AS neighborhood, added_at
+        INSERT INTO wish_list (user_id, restaurant_name, cuisine, price, city, place_id)
+        VALUES (${user.id}, ${name}, ${body.cuisine || null}, ${body.priceLevel || null}, ${body.neighborhood || null}, ${placeId})
+        ON CONFLICT (user_id, restaurant_name) DO UPDATE SET place_id = COALESCE(EXCLUDED.place_id, wish_list.place_id)
+        RETURNING id, restaurant_name AS name, cuisine, price AS "priceLevel", city AS neighborhood, place_id AS "placeId", added_at
       `;
       return res.status(200).json({ place: rows[0] });
     }

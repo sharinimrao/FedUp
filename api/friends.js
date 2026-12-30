@@ -155,7 +155,7 @@ async function handleFriendWishlist(req, res, friendId) {
     if (friend.rows.length === 0) return res.status(404).json({ error: 'User not found' });
 
     const { rows } = await sql`
-      SELECT id, restaurant_name AS name, cuisine, price AS "priceLevel", city AS neighborhood, added_at
+      SELECT id, restaurant_name AS name, cuisine, price AS "priceLevel", city AS neighborhood, place_id AS "placeId", added_at
       FROM wish_list WHERE user_id = ${friendId} ORDER BY added_at DESC
     `;
     return res.status(200).json({ friend: friend.rows[0], places: rows });

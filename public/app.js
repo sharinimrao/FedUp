@@ -1716,20 +1716,32 @@ async function addWishList(spot) {
 async function removeBeenThere(id) { await fetch(`/api/been-there/${id}`, { method: 'DELETE' }); }
 async function removeWishList(id) { await fetch(`/api/wish-list/${id}`, { method: 'DELETE' }); }
 
-function renderPlaceList(containerSel, items, { emptyText, onRemove }) {
+// savedIn is 'been' or 'wish' for your own lists, which lets the server find a
+// photo for places saved before we kept Google's id.
+function savedPhotoUrl(place, savedIn) {
+  if (place.placeId) return `/api/restaurants?place=${encodeURIComponent(place.placeId)}&w=150`;
+  return place.placeId == null && savedIn ? `/api/restaurants?saved=${savedIn}&id=${place.id}&w=150` : null;
+}
+
+function renderPlaceList(containerSel, items, { emptyText, onRemove, savedIn }) {
   const list = $(containerSel);
   if (items.length === 0) {
     list.innerHTML = `<div class="empty-state"><div class="icon">${foodIcon('icon-xl')}</div><p>${emptyText}</p></div>`;
     return;
   }
-  list.innerHTML = items.map((r) => `
+  list.innerHTML = items.map((r) => {
+    const photo = savedPhotoUrl(r, savedIn);
+    return `
     <div class="saved-item">
-      <div class="saved-item-icon">${foodIcon('icon-md')}</div>
+      <div class="saved-item-icon">${foodIcon('icon-md')}${photo ? `<img src="${photo}" alt="" loading="lazy" />` : ''}</div>
       <div class="saved-item-body"><div class="saved-item-name">${escapeHtml(r.name)}</div></div>
       <div class="saved-item-meta">${escapeHtml(r.cuisine)} ${escapeHtml(r.priceLevel || '')}<br>${escapeHtml(r.neighborhood || '')}</div>
       ${onRemove ? `<button class="saved-item-remove" data-remove="${r.id}" aria-label="Remove">×</button>` : ''}
     </div>
-  `).join('');
+  `;
+  }).join('');
+  // The photo covers the ramen bowl; without one, the bowl stays
+  $$(`${containerSel} .saved-item-icon img`).forEach(img => { img.onerror = () => img.remove(); });
   if (onRemove) {
     $$(`${containerSel} [data-remove]`).forEach(btn => {
       btn.onclick = () => onRemove(btn.dataset.remove);
@@ -1743,6 +1755,7 @@ async function buildSavedScreen() {
   const q = $('#saved-search').value.trim().toLowerCase();
   const items = places.filter(r => !q || r.name.toLowerCase().includes(q));
   renderPlaceList('#saved-list', items, {
+    savedIn: 'been',
     emptyText: "You haven't marked anywhere as visited yet — tap \"Been There\" on any restaurant card to add it here.",
     onRemove: async (id) => { await removeBeenThere(id); buildSavedScreen(); },
   });
@@ -1776,6 +1789,7 @@ async function buildWishlistScreen(friend = null) {
     const q = $('#wishlist-search').value.trim().toLowerCase();
     const items = places.filter(r => !q || r.name.toLowerCase().includes(q));
     renderPlaceList('#wishlist-list', items, {
+      savedIn: 'wish',
       emptyText: "Nothing on your wish list yet — tap \"Wish List\" on any restaurant card to add it here.",
       onRemove: async (id) => { await removeWishList(id); buildWishlistScreen(); },
     });

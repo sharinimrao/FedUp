@@ -324,11 +324,64 @@ export async function searchForGroup(req, { coords, price, distance, answers, co
 // this just forwards that redirect straight to the client.
 const PHOTO_REF_RE = /^places\/[^/]+\/photos\/[^/]+$/;
 
+// Google's photo names expire and mustn't be stored, but place ids can be, so
+// saved places look up a current photo by id.
+async function photoRefForPlace(placeId) {
+  const r = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`, {
+    headers: { 'X-Goog-Api-Key': GOOGLE_KEY, 'X-Goog-FieldMask': 'photos' },
+  });
+  if (!r.ok) {
+    console.error('Place photo lookup failed:', r.status, await r.text());
+    return '';
+  }
+  return (await r.json()).photos?.[0]?.name || '';
+}
+
+// Places saved before we kept ids: find one by name and city, then remember it.
+// An empty id means Google had no match, so we don't search again.
+async function placeIdForSaved(req, list, id) {
+  const user = await getSessionUser(req);
+  if (!user || !Number.isInteger(id)) return '';
+  const { rows } = list === 'wish'
+    ? await sql`SELECT restaurant_name, city, place_id FROM wish_list WHERE id = ${id} AND user_id = ${user.id}`
+    : await sql`SELECT restaurant_name, city, place_id FROM been_there WHERE id = ${id} AND user_id = ${user.id}`;
+  const saved = rows[0];
+  if (!saved) return '';
+  if (saved.place_id !== null) return saved.place_id;
+
+  const r = await fetch('https://places.googleapis.com/v1/places:searchText', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': GOOGLE_KEY, 'X-Goog-FieldMask': 'places.id,places.displayName' },
+    body: JSON.stringify({ textQuery: `${saved.restaurant_name} ${saved.city || ''}`.trim(), pageSize: 5 }),
+  });
+  if (!r.ok) {
+    console.error('Saved place lookup failed:', r.status, await r.text());
+    return '';
+  }
+  // No photo is better than one of a different restaurant
+  const plain = (s) => (s || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]/gu, '');
+  const match = ((await r.json()).places || []).find(p => plain(p.displayName?.text) === plain(saved.restaurant_name));
+  const placeId = match?.id || '';
+  if (list === 'wish') await sql`UPDATE wish_list SET place_id = ${placeId} WHERE id = ${id} AND user_id = ${user.id}`;
+  else await sql`UPDATE been_there SET place_id = ${placeId} WHERE id = ${id} AND user_id = ${user.id}`;
+  return placeId;
+}
+
+// Also GET ?place=ID and ?saved=been|wish&id=N, for saved places
 async function handlePhotoProxy(req, res) {
   try {
     if (!GOOGLE_KEY) return res.status(500).json({ error: 'Server missing GOOGLE_PLACES_API_KEY' });
     const url = new URL(req.url, `http://${req.headers.host}`);
-    const ref = url.searchParams.get('photo') || '';
+    let ref = url.searchParams.get('photo') || '';
+    let placeId = url.searchParams.get('place') || '';
+    const list = url.searchParams.get('saved');
+    if (list) placeId = await placeIdForSaved(req, list, Number(url.searchParams.get('id')));
+    if (list || placeId) {
+      ref = /^[\w-]{1,300}$/.test(placeId) ? await photoRefForPlace(placeId) : '';
+      if (!ref) return res.status(404).json({ error: 'Photo not found' });
+    }
+    // Links to someone's own saved list stay in their browser only
+    const cache = `${list ? 'private' : 'public'}, max-age=86400`;
     if (!PHOTO_REF_RE.test(ref)) return res.status(400).json({ error: 'Invalid photo reference' });
     const width = Math.min(1200, Math.max(100, parseInt(url.searchParams.get('w'), 10) || 400));
 
@@ -337,13 +390,13 @@ async function handlePhotoProxy(req, res) {
     const location = upstream.headers.get('location');
 
     if (upstream.status >= 300 && upstream.status < 400 && location) {
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', cache);
       return res.redirect(302, location);
     }
     if (upstream.ok) {
       const buf = Buffer.from(await upstream.arrayBuffer());
       res.setHeader('Content-Type', upstream.headers.get('content-type') || 'image/jpeg');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', cache);
       return res.status(200).send(buf);
     }
     return res.status(404).json({ error: 'Photo not found' });

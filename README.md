@@ -47,7 +47,7 @@ In your Vercel dashboard for the project:
 2. Create the tables: paste `db/schema.sql` into the Neon SQL Editor, or run `node scripts/migrate.mjs` with `POSTGRES_URL` set.
 3. Redeploy
 
-Already have the database? Run `db/migrations/001_rooms.sql` the same way **before** deploying the code that uses it.
+Already have the database? Run any new files in `db/migrations/` the same way, in order, **before** deploying the code that uses them.
 
 ### 4. Set the API key env vars
 
