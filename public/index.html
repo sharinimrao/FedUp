@@ -280,11 +280,9 @@
   </section>
 
   <section class="screen" id="screen-group-setup">
-    <h2 class="screen-title">GROUP PICK</h2>
-    <button class="back-btn back-row" data-back="group-start">
-      <svg class="icon icon-sm"><use href="#i-back"></use></svg>
-      <span>Set filters for the Group</span>
-    </button>
+    <button class="back-btn" data-back="group-start" aria-label="Back"><svg class="icon icon-md"><use href="#i-back"></use></svg></button>
+    <h2 class="page-title">Start a room</h2>
+    <p class="page-sub">Where and how much? Everyone adds their own cravings next.</p>
 
     <div class="field">
       <label for="group-location"><svg class="icon icon-xs"><use href="#i-pin"></use></svg> Where are you?</label>
@@ -301,8 +299,6 @@
       <label for="group-distance">Within <span class="dist-out" id="group-dist-out">5 mi</span></label>
       <input type="range" id="group-distance" min="1" max="25" step="1" value="5" />
     </div>
-
-    <p class="page-sub">Everyone adds their own cravings after they join.</p>
 
     <button class="primary-btn" id="create-confirm">
       <span>Generate Room</span>

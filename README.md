@@ -14,7 +14,7 @@ A web app that solves the group restaurant decision problem two ways:
                       ↓
               [Filter + rank by quality]
                       ↓
-            [Claude curates top 6 with vibe/why]
+            [Claude writes why each one fits]
                       ↓
               [Tappable result cards]
 ```
@@ -25,7 +25,7 @@ For group mode, room state lives in Postgres (the `rooms` table) and expires an 
 
 ### 1. Get API keys
 
-- **Anthropic API key** — [console.anthropic.com](https://console.anthropic.com) → API Keys → Create. Used for the curation step.
+- **Anthropic API key** — [console.anthropic.com](https://console.anthropic.com) → API Keys → Create. Writes the "Why it fits" line on Pick for me results. Without it, cards show plain facts.
 - **Google Places API key** — [console.cloud.google.com](https://console.cloud.google.com) → enable the **Places API (New)** and **Geocoding API** → Credentials → Create API key. Restrict to those two APIs.
 - **Pusher app** (for real-time group mode) — [pusher.com](https://pusher.com) → sign up (free) → Channels → Create app → grab the **app ID, key, secret, and cluster** from "App Keys". Free tier covers 200k messages/day and 100 concurrent connections, way more than you need.
 

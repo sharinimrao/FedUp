@@ -419,6 +419,7 @@ async function runSoloSearch() {
       price: state.solo.price,
       distance: effectiveDistance,
       count: SOLO_SPOTS,
+      explain: true, // ask Claude why each one fits
       excludeIds: Array.from(state.solo.seenIds),
     });
     if (!data.restaurants.length) {
@@ -451,6 +452,7 @@ async function reshuffleResults() {
       price: state.solo.price,
       distance: effectiveDistance,
       count: SOLO_SPOTS,
+      explain: true, // ask Claude why each one fits
       excludeIds: Array.from(state.solo.seenIds),
     });
     if (!data.restaurants || data.restaurants.length === 0) {
@@ -502,7 +504,9 @@ function renderResults() {
   state.solo.results.forEach((spot, i) => {
     const card = document.createElement('div');
     card.className = 'result-card';
+    const photo = placePhotoUrl(spot);
     card.innerHTML = `
+      <div class="rc-photo">${photo ? `<img class="place-photo" src="${photo}" alt="" loading="lazy" />` : foodIcon('icon-xl')}</div>
       <div class="rc-name">${escapeHtml(spot.name)}</div>
       <div class="rc-price">${escapeHtml(spot.priceLevel || '$$')}</div>
       <div class="rc-meta">
@@ -511,11 +515,13 @@ function renderResults() {
         <span>${escapeHtml(spot.neighborhood || '')}</span>
         ${spot.distance ? `<span class="rc-meta-dot"></span><span>${spot.distance} mi</span>` : ''}
       </div>
-      <div class="rc-vibe">${escapeHtml(spot.vibe || spot.why || '')}</div>
+      <div class="rc-vibe"><span class="rc-fit-label">Why it fits</span>${escapeHtml(spot.fit || spot.why || '')}</div>
       ${spot.rating ? `<div class="rc-rating"><span class="rc-stars">${starString(spot.rating)}</span><span>${spot.rating.toFixed(1)} · ${spot.reviewCount || 0} reviews</span></div>` : ''}
       ${quickSaveButtonsHTML()}
     `;
     card.onclick = () => showDetail(spot);
+    const img = card.querySelector('.rc-photo img');
+    if (img) img.onerror = () => { img.parentElement.innerHTML = foodIcon('icon-xl'); };
     wireQuickSaveButtons(card, spot);
     list.appendChild(card);
   });
@@ -587,13 +593,10 @@ function showDetail(spot) {
       </div>
       ${quickSaveButtonsHTML()}
     </div>
+    ${spot.vibe ? `<div class="detail-section"><h4>The vibe</h4><p>${escapeHtml(spot.vibe)}</p></div>` : ''}
     <div class="detail-section">
-      <h4>The vibe</h4>
-      <p>${escapeHtml(spot.vibe || '—')}</p>
-    </div>
-    <div class="detail-section">
-      <h4>Why this fits</h4>
-      <p>${escapeHtml(spot.why || '—')}</p>
+      <h4>Why it fits</h4>
+      <p>${escapeHtml(spot.fit || spot.why || '—')}</p>
     </div>
     ${spot.address ? `<div class="detail-section"><h4>Address</h4><p>${escapeHtml(spot.address)}</p></div>` : ''}
     ${hours ? `<div class="detail-section"><h4>Hours</h4><p>${hours.open ? `<span class="status-open">${hours.text}</span>` : hours.text}</p></div>` : ''}
